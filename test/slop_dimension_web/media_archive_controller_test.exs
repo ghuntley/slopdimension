@@ -7,7 +7,7 @@ defmodule SlopDimensionWeb.MediaArchiveControllerTest do
   setup %{conn: conn} do
     File.mkdir_p!(Storage.root())
     admin = admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Archive access"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Archive access"})
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "clip"})
     relative = Storage.relative_path(channel.id, message.id, message.body)
     {:ok, path} = Storage.absolute_path(relative)

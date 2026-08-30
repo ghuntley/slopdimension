@@ -4,6 +4,7 @@ defmodule SlopDimension.Moderation.RateLimiter do
   @message_limit {6, 10}
   @channel_limit {3, 3600}
   @reaction_limit {8, 1}
+  @auth_email_limit {3, 900}
   @max_rejections 100
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -13,6 +14,9 @@ defmodule SlopDimension.Moderation.RateLimiter do
   end
 
   def activity, do: GenServer.call(__MODULE__, :activity)
+
+  def merge_identity(source, target),
+    do: GenServer.call(__MODULE__, {:merge_identity, source, target})
 
   @doc false
   def reset, do: GenServer.call(__MODULE__, :reset)
@@ -52,9 +56,30 @@ defmodule SlopDimension.Moderation.RateLimiter do
     {:reply, %{active_buckets: map_size(buckets), rejections: state.rejections}, state}
   end
 
+  def handle_call({:merge_identity, source, target}, _from, state) do
+    buckets =
+      Enum.reduce([:message, :channel, :reaction], state.buckets, fn action, buckets ->
+        merged =
+          (Map.get(buckets, {source, action}, []) ++ Map.get(buckets, {target, action}, []))
+          |> Enum.uniq()
+          |> Enum.sort(:desc)
+
+        buckets |> Map.delete({source, action}) |> Map.put({target, action}, merged)
+      end)
+
+    rejections =
+      Enum.map(state.rejections, fn
+        %{visitor_id: ^source} = item -> %{item | visitor_id: target}
+        item -> item
+      end)
+
+    {:reply, :ok, %{state | buckets: buckets, rejections: rejections}}
+  end
+
   def handle_call(:reset, _from, _state), do: {:reply, :ok, %{buckets: %{}, rejections: []}}
 
   defp limits(:message), do: @message_limit
   defp limits(:channel), do: @channel_limit
   defp limits(:reaction), do: @reaction_limit
+  defp limits(:auth_email), do: @auth_email_limit
 end

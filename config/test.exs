@@ -29,7 +29,8 @@ config :slop_dimension, Oban, testing: :manual
 config :slop_dimension,
   media_archive_root: Path.join(System.tmp_dir!(), "slop_dimension_test_media"),
   moderation_classifier: SlopDimension.TestContentClassifier,
-  moderation_llm_client: SlopDimension.TestLLMClient
+  moderation_llm_client: SlopDimension.TestLLMClient,
+  user_notifier: SlopDimension.TestUserNotifier
 
 # Print only warnings and errors during test
 config :logger, level: :warning

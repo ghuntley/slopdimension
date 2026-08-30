@@ -71,4 +71,18 @@ defmodule SlopDimensionWeb.ConnCase do
     {:ok, admin} = SlopDimension.Accounts.create_admin(attrs)
     admin
   end
+
+  def user_scope, do: SlopDimension.DataCase.user_scope()
+
+  def user_fixture, do: user_scope().user
+
+  def log_in_user(conn, user) do
+    token = SlopDimension.Accounts.generate_user_session_token(user)
+
+    conn
+    |> Phoenix.ConnTest.init_test_session(%{})
+    |> Plug.Conn.put_session(:user_token, token)
+    |> Plug.Conn.put_session(:visitor_id, user.visitor_id)
+    |> Plug.Conn.put_session(:nickname, user.nickname)
+  end
 end

@@ -10,7 +10,10 @@ defmodule SlopDimension.Moderation do
   alias SlopDimension.Media.{EncodeWorker, MessageMedia}
   alias SlopDimension.Moderation.{ContentModerationDecision, PendingSubmission}
 
-  def allow_action(visitor_id, action), do: RateLimiter.allow?(visitor_id, action)
+  def allow_action(visitor_id, action) do
+    visitor_id |> SlopDimension.Accounts.canonical_visitor_id() |> RateLimiter.allow?(action)
+  end
+
   def rate_limit_activity, do: RateLimiter.activity()
 
   def classify_content(nickname, body, opts \\ []) do
@@ -116,6 +119,8 @@ defmodule SlopDimension.Moderation do
   end
 
   def active_ban(repo, visitor_id, ip_hash, now) do
+    visitor_ids = SlopDimension.Accounts.identity_ids(visitor_id)
+
     query =
       Ban
       |> where([b], is_nil(b.revoked_at))
@@ -123,9 +128,9 @@ defmodule SlopDimension.Moderation do
 
     query =
       if ip_hash do
-        where(query, [b], b.visitor_id == ^visitor_id or b.ip_hash == ^ip_hash)
+        where(query, [b], b.visitor_id in ^visitor_ids or b.ip_hash == ^ip_hash)
       else
-        where(query, [b], b.visitor_id == ^visitor_id)
+        where(query, [b], b.visitor_id in ^visitor_ids)
       end
 
     query

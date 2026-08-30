@@ -34,9 +34,15 @@ defmodule SlopDimensionWeb.AdminAuth do
   """
   def log_in_admin(conn, admin, params \\ %{}) do
     admin_return_to = get_session(conn, :admin_return_to)
+    admin = Accounts.ensure_admin_user(admin)
+    {:ok, user} = Accounts.merge_visitor_identity(admin.user, conn.assigns.visitor)
+    user_token = Accounts.generate_user_session_token(user)
 
     conn
     |> create_or_extend_session(admin, params)
+    |> put_session(:user_token, user_token)
+    |> put_session(:visitor_id, user.visitor_id)
+    |> put_session(:nickname, user.nickname)
     |> delete_session(:admin_return_to)
     |> redirect(to: admin_return_to || signed_in_path(conn))
   end
@@ -47,17 +53,11 @@ defmodule SlopDimensionWeb.AdminAuth do
   It clears all session data for safety. See renew_session.
   """
   def log_out_admin(conn) do
-    admin_token = get_session(conn, :admin_token)
-    admin_token && Accounts.delete_admin_session_token(admin_token)
-
     if live_socket_id = get_session(conn, :live_socket_id) do
       SlopDimensionWeb.Endpoint.broadcast(live_socket_id, "disconnect", %{})
     end
 
-    conn
-    |> renew_session(nil)
-    |> delete_resp_cookie(@remember_me_cookie, @remember_me_options)
-    |> redirect(to: ~p"/")
+    SlopDimensionWeb.UserAuth.log_out_all(conn)
   end
 
   @doc """
@@ -121,7 +121,7 @@ defmodule SlopDimensionWeb.AdminAuth do
 
   # Do not renew session if the admin is already logged in
   # to prevent CSRF errors or data being lost in tabs that are still open
-  defp renew_session(conn, admin) when conn.assigns.current_scope.admin.id == admin.id do
+  defp renew_session(%{assigns: %{current_scope: %{admin: %{id: id}}}} = conn, %{id: id}) do
     conn
   end
 
@@ -186,7 +186,7 @@ defmodule SlopDimensionWeb.AdminAuth do
   Plug for routes that require the admin to not be authenticated.
   """
   def redirect_if_admin_is_authenticated(conn, _opts) do
-    if conn.assigns.current_scope do
+    if conn.assigns.current_scope.admin do
       conn
       |> redirect(to: signed_in_path(conn))
       |> halt()

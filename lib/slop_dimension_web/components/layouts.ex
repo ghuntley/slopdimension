@@ -50,12 +50,22 @@ defmodule SlopDimensionWeb.Layouts do
           </a>
           <div class="flex items-center gap-3">
             <.link
+              :if={@current_scope && @current_scope.user}
+              href={~p"/profile"}
+              class="text-sm font-semibold text-violet-300"
+            >{@current_scope.user.nickname}</.link>
+            <.link
+              :if={is_nil(@current_scope) || is_nil(@current_scope.user)}
+              href={~p"/account"}
+              class="text-sm font-semibold text-cyan-300"
+            >Sign in</.link>
+            <.link
               :if={@current_scope && @current_scope.admin}
               href={~p"/admin"}
               class="text-sm font-semibold text-cyan-300"
             >Control room</.link>
             <.link
-              :if={is_nil(@current_scope)}
+              :if={is_nil(@current_scope) || is_nil(@current_scope.admin)}
               href={~p"/admin/login"}
               class="text-xs text-slate-600 transition hover:text-slate-400"
             >Admin</.link>

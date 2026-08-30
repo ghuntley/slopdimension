@@ -24,7 +24,7 @@ defmodule SlopDimension.MediaActorTest do
   test "more than one hundred channel actors retain one independent publisher each" do
     channels =
       for number <- 1..101 do
-        {:ok, channel} = Chat.create_channel(%{name: "Actor room #{number}"})
+        {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Actor room #{number}"})
         assert {:ok, _pid} = Media.start_channel(channel)
         channel
       end
@@ -46,7 +46,7 @@ defmodule SlopDimension.MediaActorTest do
 
   test "channel create, archive, and restore control actor lifecycle" do
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Lifecycle room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Lifecycle room"})
     state = %{enabled: true}
 
     assert {:noreply, ^state} =
@@ -73,7 +73,7 @@ defmodule SlopDimension.MediaActorTest do
   end
 
   test "terminal encoding failures play the neutral failure card through the channel publisher" do
-    {:ok, channel} = Chat.create_channel(%{name: "Failure card room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Failure card room"})
     Media.ensure_stream(channel.id)
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "failed"})
 
@@ -94,7 +94,7 @@ defmodule SlopDimension.MediaActorTest do
   end
 
   test "live media waits for replay and every transition reuses one publisher handle" do
-    {:ok, channel} = Chat.create_channel(%{name: "Replay priority room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Replay priority room"})
     Media.ensure_stream(channel.id)
 
     historical =
@@ -147,7 +147,7 @@ defmodule SlopDimension.MediaActorTest do
   end
 
   test "moderation interrupts only the feeder and keeps the channel publisher" do
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated replay room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated replay room"})
     Media.ensure_stream(channel.id)
 
     {:ok, message} =
@@ -172,7 +172,7 @@ defmodule SlopDimension.MediaActorTest do
   end
 
   test "only acknowledged replay progress survives an actor restart" do
-    {:ok, channel} = Chat.create_channel(%{name: "Persistent replay room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Persistent replay room"})
     Media.ensure_stream(channel.id)
 
     for number <- 1..2 do
@@ -202,7 +202,7 @@ defmodule SlopDimension.MediaActorTest do
   end
 
   test "a muxer failure recreates the publisher without acknowledging its clip" do
-    {:ok, channel} = Chat.create_channel(%{name: "Publisher recovery room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Publisher recovery room"})
     assert {:ok, pid} = Media.start_channel(channel)
     {handle, _idle_ref, idle_path, 5_000} = assert_play()
 

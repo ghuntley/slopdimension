@@ -2,6 +2,7 @@ defmodule SlopDimension.Chat do
   import Ecto.Query, warn: false
 
   alias SlopDimension.Chat.{Channel, Message}
+  alias SlopDimension.Accounts.{Scope, User}
   alias SlopDimension.Media
   alias SlopDimension.Moderation
   alias SlopDimension.Moderation.{Classification, ContentModerationDecision}
@@ -59,8 +60,10 @@ defmodule SlopDimension.Chat do
     |> Repo.one()
   end
 
-  def create_channel(attrs) do
-    case %Channel{} |> Channel.changeset(attrs) |> Repo.insert() do
+  def create_channel(%Scope{user: %User{confirmed_at: %DateTime{}} = user}, attrs) do
+    channel = %Channel{created_by_user_id: user.id}
+
+    case channel |> Channel.changeset(attrs) |> Repo.insert() do
       {:ok, channel} = result ->
         Phoenix.PubSub.broadcast(SlopDimension.PubSub, "channels", {:channel_created, channel})
         result
@@ -69,6 +72,8 @@ defmodule SlopDimension.Chat do
         error
     end
   end
+
+  def create_channel(%Scope{}, _attrs), do: {:error, :unauthorized}
 
   def change_channel(channel, attrs \\ %{}), do: Channel.changeset(channel, attrs)
 
@@ -94,6 +99,8 @@ defmodule SlopDimension.Chat do
 
   def create_message(%Channel{archived_at: nil} = channel, visitor_id, ip_hash, attrs)
       when is_binary(visitor_id) do
+    visitor_id = SlopDimension.Accounts.canonical_visitor_id(visitor_id)
+
     with nil <- Moderation.active_ban(visitor_id, ip_hash),
          :ok <- Moderation.allow_action(visitor_id, :message) do
       admit_message(channel, visitor_id, ip_hash, attrs)
@@ -226,7 +233,8 @@ defmodule SlopDimension.Chat do
   end
 
   defp resolve_pending_for_channel(pending, payload, channel, now) do
-    visitor_id = payload["visitor_id"]
+    visitor_id = SlopDimension.Accounts.canonical_visitor_id(payload["visitor_id"])
+    payload = Map.put(payload, "visitor_id", visitor_id)
     ip_hash = payload["ip_hash"]
 
     cond do

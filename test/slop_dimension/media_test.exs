@@ -7,7 +7,7 @@ defmodule SlopDimension.MediaTest do
   alias SlopDimension.Media.{MediaReaction, MessageMedia}
 
   test "creating a message atomically creates media and an encode job" do
-    {:ok, channel} = Chat.create_channel(%{name: "Media room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Media room"})
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "hello"})
 
     assert %{state: "pending", channel_id: channel_id} = Media.get_by_message(message.id)
@@ -16,7 +16,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "backfill is idempotent" do
-    {:ok, channel} = Chat.create_channel(%{name: "Backfill room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Backfill room"})
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "hello"})
 
     assert :ok = Media.backfill()
@@ -32,7 +32,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "backfill queues an encoding upgrade for an outdated archive" do
-    {:ok, channel} = Chat.create_channel(%{name: "Upgrade room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Upgrade room"})
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "hello"})
 
     Media.get_by_message(message.id)
@@ -50,7 +50,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "a later ready clip cannot overtake an earlier pending clip" do
-    {:ok, channel} = Chat.create_channel(%{name: "Ordered room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Ordered room"})
     Media.ensure_stream(channel.id)
     {:ok, first} = Chat.create_message(channel, "one", %{nickname: "One", body: "first"})
     {:ok, second} = Chat.create_message(channel, "two", %{nickname: "Two", body: "second"})
@@ -70,7 +70,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "viewer snapshot exposes a bounded ordered queue and sanitized current item" do
-    {:ok, channel} = Chat.create_channel(%{name: "Viewer state room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Viewer state room"})
     Media.ensure_stream(channel.id)
 
     {:ok, first} =
@@ -105,7 +105,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "one visitor has one replaceable durable vote per media item" do
-    {:ok, channel} = Chat.create_channel(%{name: "Reaction persistence"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Reaction persistence"})
     {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Guest", body: "react"})
     media = Media.get_by_message(message.id)
     assert {:ok, _stream} = Media.mark_playing(channel.id, :live, media, 4_000)
@@ -128,8 +128,8 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "reactions reject stale, cross-channel, hidden, and invalid media" do
-    {:ok, channel} = Chat.create_channel(%{name: "Reaction boundary"})
-    {:ok, other_channel} = Chat.create_channel(%{name: "Other reaction boundary"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Reaction boundary"})
+    {:ok, other_channel} = Chat.create_channel(user_scope(), %{name: "Other reaction boundary"})
     {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Guest", body: "one"})
 
     {:ok, stale_message} =
@@ -155,7 +155,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "reaction totals return when media is replayed historically" do
-    {:ok, channel} = Chat.create_channel(%{name: "Historical reactions"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Historical reactions"})
     {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Guest", body: "again"})
     media = Media.get_by_message(message.id)
     assert {:ok, _stream} = Media.mark_playing(channel.id, :live, media, 4_000)
@@ -170,8 +170,8 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "viewer queue excludes deleted content and other channels" do
-    {:ok, channel} = Chat.create_channel(%{name: "Visible queue room"})
-    {:ok, other_channel} = Chat.create_channel(%{name: "Other visible queue room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Visible queue room"})
+    {:ok, other_channel} = Chat.create_channel(user_scope(), %{name: "Other visible queue room"})
     Media.ensure_stream(channel.id)
     Media.ensure_stream(other_channel.id)
 
@@ -193,7 +193,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "historical replay shuffles the full visible channel catalog without early repeats" do
-    {:ok, channel} = Chat.create_channel(%{name: "Replay room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Replay room"})
     Media.ensure_stream(channel.id)
 
     media =
@@ -226,7 +226,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "a single historical clip repeats across persisted cycles" do
-    {:ok, channel} = Chat.create_channel(%{name: "Single replay room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Single replay room"})
     Media.ensure_stream(channel.id)
     {:ok, message} = Chat.create_message(channel, "solo", %{nickname: "Guest", body: "solo"})
     media = ready_media(message)
@@ -242,7 +242,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "a stream initialized over an existing archive treats all generated media as history" do
-    {:ok, channel} = Chat.create_channel(%{name: "Existing archive replay room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Existing archive replay room"})
 
     {:ok, first_message} =
       Chat.create_message(channel, "existing-one", %{nickname: "Guest", body: "existing one"})
@@ -268,7 +268,7 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "a newly delivered live clip waits for the following historical cycle" do
-    {:ok, channel} = Chat.create_channel(%{name: "Deferred live replay room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Deferred live replay room"})
     Media.ensure_stream(channel.id)
 
     historical =
@@ -311,8 +311,8 @@ defmodule SlopDimension.MediaTest do
   end
 
   test "replay excludes other channels and moderated media" do
-    {:ok, channel} = Chat.create_channel(%{name: "Isolated replay room"})
-    {:ok, other_channel} = Chat.create_channel(%{name: "Other replay room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Isolated replay room"})
+    {:ok, other_channel} = Chat.create_channel(user_scope(), %{name: "Other replay room"})
     Media.ensure_stream(channel.id)
     Media.ensure_stream(other_channel.id)
 

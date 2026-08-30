@@ -24,7 +24,7 @@ defmodule SlopDimensionWeb.AdminFlowTest do
 
   test "admin media page shows archive and feed operations", %{conn: conn} do
     admin = admin_fixture()
-    {:ok, channel} = SlopDimension.Chat.create_channel(%{name: "Media operations"})
+    {:ok, channel} = SlopDimension.Chat.create_channel(user_scope(), %{name: "Media operations"})
 
     {:ok, message} =
       SlopDimension.Chat.create_message(channel, "visitor", %{

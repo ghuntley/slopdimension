@@ -21,7 +21,7 @@ defmodule SlopDimension.MediaSystemTest do
     assert {:ok, %{status: 200}} = Req.get("http://127.0.0.1:9997/v3/paths/list")
 
     {:ok, channel} =
-      SlopDimension.Chat.create_channel(%{
+      SlopDimension.Chat.create_channel(user_scope(), %{
         name: "System #{System.unique_integer([:positive])}"
       })
 

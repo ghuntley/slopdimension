@@ -8,7 +8,7 @@ defmodule SlopDimension.MediaEncodingTest do
   @tag :media_integration
   test "FFmpeg produces and validates the permanent message clip" do
     File.mkdir_p!(SlopDimension.Media.Storage.root())
-    {:ok, channel} = Chat.create_channel(%{name: "Encoded room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Encoded room"})
 
     {:ok, message} =
       Chat.create_message(channel, "visitor", %{
@@ -36,7 +36,7 @@ defmodule SlopDimension.MediaEncodingTest do
   test "a moderated message remains hidden when encoding finishes" do
     File.mkdir_p!(SlopDimension.Media.Storage.root())
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Hidden encoding"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Hidden encoding"})
 
     {:ok, message} =
       Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "private evidence"})

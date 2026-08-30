@@ -45,8 +45,11 @@ defmodule SlopDimension.MediaPropertyTest do
             max_runs: 25
           ) do
       suffix = System.unique_integer([:positive, :monotonic])
-      {:ok, channel} = Chat.create_channel(%{name: "Property replay #{suffix}"})
-      {:ok, other_channel} = Chat.create_channel(%{name: "Property other #{suffix}"})
+      {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Property replay #{suffix}"})
+
+      {:ok, other_channel} =
+        Chat.create_channel(user_scope(), %{name: "Property other #{suffix}"})
+
       Media.ensure_stream(channel.id)
       Media.ensure_stream(other_channel.id)
 

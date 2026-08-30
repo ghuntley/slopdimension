@@ -133,6 +133,16 @@ if config_env() == :dev do
 end
 
 if config_env() == :prod do
+  resend_api_key =
+    System.get_env("RESEND_API_KEY") || raise "environment variable RESEND_API_KEY is missing"
+
+  auth_email_from =
+    System.get_env("AUTH_EMAIL_FROM") || raise "environment variable AUTH_EMAIL_FROM is missing"
+
+  config :slop_dimension, SlopDimension.Accounts.ResendNotifier,
+    api_key: resend_api_key,
+    from: auth_email_from
+
   ip_hash_secret =
     System.get_env("IP_HASH_SECRET") ||
       raise "environment variable IP_HASH_SECRET is missing"

@@ -12,6 +12,7 @@ defmodule SlopDimension.Chat.Channel do
     field :archived_at, :utc_datetime
 
     belongs_to :archived_by, Admin
+    belongs_to :created_by_user, SlopDimension.Accounts.User
     has_many :messages, Message
 
     timestamps(type: :utc_datetime)

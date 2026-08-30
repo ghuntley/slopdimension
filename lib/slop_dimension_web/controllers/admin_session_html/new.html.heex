@@ -8,16 +8,15 @@
       Accounts are provisioned by an operator or an existing administrator.
     </p>
     <.form
-      :let={f}
       for={@form}
       as={:admin}
       id="admin-login-form"
       action={~p"/admin/login"}
       class="mt-8 space-y-5"
     >
-      <.input field={f[:email]} type="email" label="Email" autocomplete="username" required />
+      <.input field={@form[:email]} type="email" label="Email" autocomplete="username" required />
       <.input
-        field={f[:password]}
+        field={@form[:password]}
         type="password"
         label="Password"
         autocomplete="current-password"

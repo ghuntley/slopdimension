@@ -16,9 +16,9 @@ defmodule SlopDimension.Accounts.Scope do
   growing application requirements.
   """
 
-  alias SlopDimension.Accounts.Admin
+  alias SlopDimension.Accounts.{Admin, User}
 
-  defstruct admin: nil
+  defstruct admin: nil, user: nil
 
   @doc """
   Creates a scope for the given admin.
@@ -29,5 +29,9 @@ defmodule SlopDimension.Accounts.Scope do
     %__MODULE__{admin: admin}
   end
 
-  def for_admin(nil), do: nil
+  def for_admin(nil), do: %__MODULE__{}
+  def for_user(%User{} = user), do: %__MODULE__{user: user}
+  def for_user(nil), do: %__MODULE__{}
+  def put_admin(%__MODULE__{} = scope, admin), do: %{scope | admin: admin}
+  def put_user(%__MODULE__{} = scope, user), do: %{scope | user: user}
 end

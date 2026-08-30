@@ -10,6 +10,7 @@ defmodule SlopDimension.Accounts.Admin do
     field :enabled, :boolean, default: true
     field :last_login_at, :utc_datetime
     field :authenticated_at, :utc_datetime, virtual: true
+    belongs_to :user, SlopDimension.Accounts.User
 
     timestamps(type: :utc_datetime)
   end

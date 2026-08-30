@@ -7,7 +7,7 @@ defmodule SlopDimension.ModerationWorkflowTest do
 
   test "admins can edit and archive channels with audit records" do
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Before", topic: "old"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Before", topic: "old"})
 
     assert {:ok, updated} =
              Moderation.update_channel(
@@ -56,7 +56,7 @@ defmodule SlopDimension.ModerationWorkflowTest do
 
   test "message deletion hides media in the same audited workflow" do
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Media moderation"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Media moderation"})
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "remove"})
 
     assert {:ok, _message} = Moderation.delete_message(admin, message, "Unsafe")
@@ -66,7 +66,7 @@ defmodule SlopDimension.ModerationWorkflowTest do
 
   test "media retry is authorized, transactional, and audited" do
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Retry media"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Retry media"})
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "retry"})
 
     failed =

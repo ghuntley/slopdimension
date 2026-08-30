@@ -26,9 +26,9 @@ defmodule SlopDimension.ChatPropertyTest do
   end
 
   test "public television order wraps and excludes archived channels" do
-    {:ok, alpha} = Chat.create_channel(%{name: "Alpha tuner"})
-    {:ok, beta} = Chat.create_channel(%{name: "Beta tuner"})
-    {:ok, _gamma} = Chat.create_channel(%{name: "Gamma tuner"})
+    {:ok, alpha} = Chat.create_channel(user_scope(), %{name: "Alpha tuner"})
+    {:ok, beta} = Chat.create_channel(user_scope(), %{name: "Beta tuner"})
+    {:ok, _gamma} = Chat.create_channel(user_scope(), %{name: "Gamma tuner"})
 
     channels = Chat.list_channels()
     alpha_index = Enum.find_index(channels, &(&1.id == alpha.id))
@@ -58,7 +58,7 @@ defmodule SlopDimension.ChatPropertyTest do
   property "recent history returns only the newest 100 in stable order" do
     check all(total <- integer(101..120), max_runs: 25) do
       {:ok, channel} =
-        Chat.create_channel(%{name: "History #{System.unique_integer([:positive])}"})
+        Chat.create_channel(user_scope(), %{name: "History #{System.unique_integer([:positive])}"})
 
       messages =
         for number <- 1..total do

@@ -29,7 +29,6 @@ defmodule SlopDimensionWeb.ChannelLive do
 
     socket =
       socket
-      |> assign(:current_scope, nil)
       |> assign(:channel, channel)
       |> assign(:visitor, visitor)
       |> assign(:ban, ban)
@@ -535,15 +534,24 @@ defmodule SlopDimensionWeb.ChannelLive do
                 <.icon name="hero-arrow-right" class="size-5 transition group-hover:translate-x-1" />
               </.link>
             </div>
-            <footer class="flex items-center justify-between gap-3 border-t-2 border-black bg-[#f3c5d7] px-5 py-3 text-xs font-bold">
+            <footer class="flex flex-wrap items-center justify-between gap-3 border-t-2 border-black bg-[#f3c5d7] px-5 py-3 text-xs font-bold">
               <span>Pick one. You’ll land directly in its room.</span>
-              <.link
-                id="open-television"
-                navigate={~p"/?#{[channel: @channel.slug]}"}
-                class="shrink-0 underline decoration-2 underline-offset-2 hover:no-underline"
-              >
-                Open television
-              </.link>
+              <div class="flex items-center gap-4">
+                <.link
+                  id="channel-account-link"
+                  navigate={if @current_scope.user, do: ~p"/channels/new", else: ~p"/account"}
+                  class="shrink-0 underline decoration-2 underline-offset-2 hover:no-underline"
+                >
+                  {if @current_scope.user, do: "Open a channel", else: "Claim your identity"}
+                </.link>
+                <.link
+                  id="open-television"
+                  navigate={~p"/?#{[channel: @channel.slug]}"}
+                  class="shrink-0 underline decoration-2 underline-offset-2 hover:no-underline"
+                >
+                  Open television
+                </.link>
+              </div>
             </footer>
           </div>
         </section>

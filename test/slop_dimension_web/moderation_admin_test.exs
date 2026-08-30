@@ -8,7 +8,7 @@ defmodule SlopDimensionWeb.ModerationAdminTest do
   setup :register_and_log_in_admin
 
   test "authenticated administrators can inspect sanitized classifier operations", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Admin classifier status"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Admin classifier status"})
 
     assert {:error, {:moderated, "profanity_or_mature"}} =
              Chat.create_message(channel, "private-admin-test-visitor", %{

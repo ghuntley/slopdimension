@@ -4,7 +4,6 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
   alias SlopDimension.Chat
   alias SlopDimension.Chat.Channel
   alias SlopDimension.Media
-  alias SlopDimension.Moderation
   alias SlopDimensionWeb.LiveReactions
   alias SlopDimensionWeb.Presence
 
@@ -16,11 +15,9 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
 
     socket =
       socket
-      |> assign(:current_scope, nil)
       |> assign(:page_title, "Live television")
       |> assign(:visitor, visitor)
       |> assign(:channel_count, length(channels))
-      |> assign(:channel_form, to_form(Chat.change_channel(%Channel{})))
       |> assign(:guide_open?, params["guide"] in ["1", "true"])
       |> assign(:media_enabled, Media.enabled?())
       |> assign(:selected_channel, nil)
@@ -95,28 +92,6 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
     case socket.assigns.selected_channel do
       nil -> {:reply, %{accepted: false}, socket}
       channel -> LiveReactions.react(socket, channel.id, socket.assigns.visitor, params)
-    end
-  end
-
-  def handle_event("validate", %{"channel" => attrs}, socket) do
-    form = %Channel{} |> Chat.change_channel(attrs) |> Map.put(:action, :validate) |> to_form()
-    {:noreply, assign(socket, :channel_form, form)}
-  end
-
-  def handle_event("create", %{"channel" => attrs}, socket) do
-    with :ok <- Moderation.allow_action(socket.assigns.visitor.id, :channel),
-         nil <- Moderation.active_ban(socket.assigns.visitor.id, socket.assigns.visitor.ip_hash),
-         {:ok, channel} <- Chat.create_channel(attrs) do
-      {:noreply, push_navigate(socket, to: ~p"/channels/#{channel.slug}")}
-    else
-      {:error, :rate_limited} ->
-        {:noreply, put_flash(socket, :error, "Channel creation limit reached. Try again later.")}
-
-      %SlopDimension.Moderation.Ban{} ->
-        {:noreply, put_flash(socket, :error, "This anonymous identity is banned.")}
-
-      {:error, changeset} ->
-        {:noreply, assign(socket, :channel_form, to_form(changeset))}
     end
   end
 
@@ -599,25 +574,26 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
               <p class="mt-2 text-sm font-semibold opacity-60">
                 You are tuning as {@visitor.nickname}.
               </p>
-              <.form
-                for={@channel_form}
-                id="channel-create-form"
-                phx-change="validate"
-                phx-submit="create"
-                class="mt-5 space-y-4"
+              <.link
+                id="channel-create-link"
+                navigate={if @current_scope.user, do: ~p"/channels/new", else: ~p"/account"}
+                class="mt-5 flex w-full items-center justify-center gap-2 rounded-xl border-2 border-black bg-[#c9f3d1] px-4 py-3 font-black text-black shadow-[3px_3px_0_#000] transition hover:-translate-y-0.5"
               >
-                <.input field={@channel_form[:name]} label="Channel name" maxlength="50" required />
-                <.input field={@channel_form[:topic]} label="Topic" maxlength="160" />
-                <.button
-                  phx-disable-with="Opening…"
-                  class="w-full rounded-xl border-2 border-black bg-[#c9f3d1] px-4 py-3 font-black text-black shadow-[3px_3px_0_#000] transition hover:-translate-y-0.5"
-                >Open channel</.button>
-              </.form>
+                <.icon
+                  name={if @current_scope.user, do: "hero-video-camera", else: "hero-sparkles"}
+                  class="size-5"
+                />
+                {if @current_scope.user,
+                  do: "Open your channel",
+                  else: "Claim your identity to broadcast"}
+              </.link>
               <div class="mt-6 border-t-2 border-black/15 pt-5 text-sm font-semibold">
                 <.link
                   href={~p"/profile"}
                   class="inline-flex items-center gap-2 underline decoration-2 underline-offset-4"
-                ><.icon name="hero-user-circle" class="size-5" /> Change anonymous nickname</.link>
+                ><.icon name="hero-user-circle" class="size-5" /> {if @current_scope.user,
+                  do: "Account profile",
+                  else: "Change anonymous nickname"}</.link>
               </div>
             </aside>
           </div>

@@ -33,7 +33,13 @@ config :slop_dimension,
   media_rtsp_public_base_url: "rtsp://localhost:8554/channels",
   media_hls_base_path: "/media/hls/channels",
   media_font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-  moderation_queue_key: :crypto.hash(:sha256, "development-moderation-queue-key")
+  moderation_queue_key: :crypto.hash(:sha256, "development-moderation-queue-key"),
+  user_notifier: SlopDimension.Accounts.ResendNotifier
+
+config :slop_dimension, SlopDimension.Accounts.ResendNotifier,
+  url: "https://api.resend.com/emails",
+  api_key: System.get_env("RESEND_API_KEY", ""),
+  from: System.get_env("AUTH_EMAIL_FROM", "SlopDimension <auth@example.com>")
 
 config :slop_dimension, SlopDimension.Jido,
   agent_pools: [

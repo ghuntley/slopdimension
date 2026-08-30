@@ -5,8 +5,14 @@ defmodule SlopDimensionWeb.ChatLiveTest do
 
   alias SlopDimension.Chat
 
-  test "visitor can create and enter a channel", %{conn: conn} do
+  test "only a verified user can create and enter a channel", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#channel-create-link[href='/account']")
+    assert {:error, {:redirect, %{to: "/account"}}} = live(conn, ~p"/channels/new")
+
+    user = user_fixture()
+    conn = log_in_user(conn, user)
+    {:ok, view, _html} = live(conn, ~p"/channels/new")
     assert has_element?(view, "#channel-create-form")
 
     view
@@ -17,7 +23,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "rejected chat remains in the composer and never enters the room", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Rejected Browser Chat"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Rejected Browser Chat"})
     {:ok, view, _html} = live(conn, ~p"/channels/#{channel.slug}")
 
     view
@@ -30,7 +36,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "provider failure shows only the author a private pending status", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Queued Browser Chat"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Queued Browser Chat"})
     {:ok, author, _html} = live(conn, ~p"/channels/#{channel.slug}")
     {:ok, reader, _html} = live(build_conn(), ~p"/channels/#{channel.slug}")
 
@@ -49,7 +55,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     configured = Application.fetch_env!(:slop_dimension, :moderation_classifier)
     on_exit(fn -> Application.put_env(:slop_dimension, :moderation_classifier, configured) end)
 
-    {:ok, channel} = Chat.create_channel(%{name: "Queued Approval Chat"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Queued Approval Chat"})
     {:ok, author, _html} = live(conn, ~p"/channels/#{channel.slug}")
     {:ok, reader, _html} = live(build_conn(), ~p"/channels/#{channel.slug}")
 
@@ -78,8 +84,8 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "television remote wraps through public channels and transfers presence", %{conn: conn} do
-    {:ok, alpha} = Chat.create_channel(%{name: "Alpha TV"})
-    {:ok, _beta} = Chat.create_channel(%{name: "Beta TV"})
+    {:ok, alpha} = Chat.create_channel(user_scope(), %{name: "Alpha TV"})
+    {:ok, _beta} = Chat.create_channel(user_scope(), %{name: "Beta TV"})
 
     conn =
       init_test_session(conn, %{
@@ -111,8 +117,8 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "television ignores stale playback metadata from another channel", %{conn: conn} do
-    {:ok, selected} = Chat.create_channel(%{name: "Selected TV"})
-    {:ok, stale} = Chat.create_channel(%{name: "Stale TV"})
+    {:ok, selected} = Chat.create_channel(user_scope(), %{name: "Selected TV"})
+    {:ok, stale} = Chat.create_channel(user_scope(), %{name: "Stale TV"})
     {:ok, view, _html} = live(conn, ~p"/?#{[channel: selected.slug]}")
 
     send(view.pid, {
@@ -128,8 +134,8 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "channel remote switches directly to the adjacent channel", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Remote Alpha"})
-    {:ok, _other} = Chat.create_channel(%{name: "Remote Beta"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Remote Alpha"})
+    {:ok, _other} = Chat.create_channel(user_scope(), %{name: "Remote Beta"})
     next_channel = Chat.next_public_channel(channel, :next)
     {:ok, room, _html} = live(conn, ~p"/channels/#{channel.slug}")
 
@@ -141,8 +147,11 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "channel guide contains direct room links and a television fallback", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Guide Alpha"})
-    {:ok, other} = Chat.create_channel(%{name: "Guide Beta", topic: "A second frequency"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Guide Alpha"})
+
+    {:ok, other} =
+      Chat.create_channel(user_scope(), %{name: "Guide Beta", topic: "A second frequency"})
+
     {:ok, room, _html} = live(conn, ~p"/channels/#{channel.slug}")
 
     assert has_element?(room, "#channel-surf-guide[aria-hidden=true]")
@@ -156,8 +165,8 @@ defmodule SlopDimensionWeb.ChatLiveTest do
 
   test "archiving the tuned channel automatically selects the next public channel", %{conn: conn} do
     admin = admin_fixture()
-    {:ok, first} = Chat.create_channel(%{name: "Archive TV One"})
-    {:ok, _second} = Chat.create_channel(%{name: "Archive TV Two"})
+    {:ok, first} = Chat.create_channel(user_scope(), %{name: "Archive TV One"})
+    {:ok, _second} = Chat.create_channel(user_scope(), %{name: "Archive TV Two"})
     {:ok, view, _html} = live(conn, ~p"/?#{[channel: first.slug]}")
 
     assert {:ok, _archived} =
@@ -172,12 +181,12 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "#tv-no-signal")
-    assert has_element?(view, "#channel-create-form")
+    assert has_element?(view, "#channel-create-link[href='/account']")
     assert has_element?(view, "#channel-up[disabled]")
   end
 
   test "messages replicate between connected clients in one room", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Realtime"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Realtime"})
     {:ok, first, _} = live(conn, ~p"/channels/#{channel.slug}")
     {:ok, second, _} = live(build_conn(), ~p"/channels/#{channel.slug}")
 
@@ -188,7 +197,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "room and home viewers share durable totals and anonymous reaction bursts", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Reaction broadcast"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Reaction broadcast"})
 
     {:ok, message} =
       Chat.create_message(channel, "author", %{nickname: "Host", body: "audience moment"})
@@ -250,8 +259,8 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "reaction events from stale media and another channel are ignored", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Reaction isolation"})
-    {:ok, other} = Chat.create_channel(%{name: "Reaction isolation other"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Reaction isolation"})
+    {:ok, other} = Chat.create_channel(user_scope(), %{name: "Reaction isolation other"})
     {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Host", body: "current"})
 
     {:ok, other_message} =
@@ -272,7 +281,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "the same anonymous identity stays synchronized across sessions", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Reaction identity sync"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Reaction identity sync"})
     {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Host", body: "sync"})
     media = SlopDimension.Media.get_by_message(message.id)
     assert {:ok, _stream} = SlopDimension.Media.mark_playing(channel.id, :live, media, 4_000)
@@ -299,7 +308,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "a banned anonymous visitor cannot vote or publish bursts", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Banned reactions"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Banned reactions"})
     {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Host", body: "blocked"})
     media = SlopDimension.Media.get_by_message(message.id)
     assert {:ok, _stream} = SlopDimension.Media.mark_playing(channel.id, :live, media, 4_000)
@@ -331,7 +340,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "reaction controls stay rendered while playback changes", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Stable reaction controls"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Stable reaction controls"})
 
     {:ok, first_message} =
       Chat.create_message(channel, "author", %{nickname: "Host", body: "first clip"})
@@ -362,7 +371,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "directory stays connected when a room publishes a message", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Directory Presence"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Directory Presence"})
     {:ok, directory, _html} = live(conn, ~p"/")
 
     {:ok, message} =
@@ -381,7 +390,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
       Application.put_env(:slop_dimension, :media_enabled, original_media_enabled)
     end)
 
-    {:ok, channel} = Chat.create_channel(%{name: "Media Browser"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Media Browser"})
 
     conn =
       init_test_session(conn, %{
@@ -407,7 +416,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   test "playback queue and current item replicate to every reader and hydrate late joins", %{
     conn: conn
   } do
-    {:ok, channel} = Chat.create_channel(%{name: "Shared Broadcast"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Shared Broadcast"})
     {:ok, first, _} = live(conn, ~p"/channels/#{channel.slug}")
     {:ok, second, _} = live(build_conn(), ~p"/channels/#{channel.slug}")
 
@@ -429,8 +438,8 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   end
 
   test "messages never leak into a different room", %{conn: conn} do
-    {:ok, first_channel} = Chat.create_channel(%{name: "First"})
-    {:ok, second_channel} = Chat.create_channel(%{name: "Second"})
+    {:ok, first_channel} = Chat.create_channel(user_scope(), %{name: "First"})
+    {:ok, second_channel} = Chat.create_channel(user_scope(), %{name: "Second"})
     {:ok, first, _} = live(conn, ~p"/channels/#{first_channel.slug}")
     {:ok, second, _} = live(build_conn(), ~p"/channels/#{second_channel.slug}")
 
@@ -441,7 +450,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
 
   test "moderation tombstones and archive state replicate immediately", %{conn: conn} do
     admin = admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated Live"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated Live"})
 
     {:ok, message} =
       Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "sensitive text"})
@@ -463,14 +472,14 @@ defmodule SlopDimensionWeb.ChatLiveTest do
 
   test "archived channels reject fresh public joins", %{conn: conn} do
     admin = admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Archived"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Archived"})
     assert {:ok, _} = SlopDimension.Moderation.archive_channel(admin, channel, "Closed")
 
     assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/channels/#{channel.slug}")
   end
 
   test "a repeated persisted broadcast does not duplicate a streamed message", %{conn: conn} do
-    {:ok, channel} = Chat.create_channel(%{name: "Idempotent"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Idempotent"})
 
     {:ok, message} =
       Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "once only"})
@@ -494,7 +503,7 @@ defmodule SlopDimensionWeb.ChatLiveTest do
   test "an active ban disables posting on connect", %{conn: conn} do
     admin = admin_fixture()
     visitor_id = "known-visitor"
-    {:ok, channel} = Chat.create_channel(%{name: "Banned Room"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Banned Room"})
 
     assert {:ok, _ban} =
              SlopDimension.Moderation.ban_visitor(admin, %{

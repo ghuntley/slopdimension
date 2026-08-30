@@ -56,4 +56,25 @@ defmodule SlopDimension.DataCase do
       end)
     end)
   end
+
+  def user_scope do
+    unique = System.unique_integer([:positive])
+    visitor_id = :crypto.strong_rand_bytes(18) |> Base.url_encode64(padding: false)
+
+    user =
+      %SlopDimension.Accounts.User{
+        email: "user-#{unique}@example.com",
+        nickname: "TestViewer",
+        visitor_id: visitor_id,
+        confirmed_at: DateTime.utc_now(:second)
+      }
+      |> SlopDimension.Repo.insert!()
+
+    SlopDimension.Repo.insert!(%SlopDimension.Accounts.VisitorIdentityLink{
+      user_id: user.id,
+      visitor_id: visitor_id
+    })
+
+    SlopDimension.Accounts.Scope.for_user(user)
+  end
 end

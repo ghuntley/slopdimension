@@ -15,7 +15,7 @@ defmodule SlopDimension.ContentModerationTest do
   end
 
   test "approved content atomically creates the message, media, job, and sanitized decision" do
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated allow"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated allow"})
 
     assert {:ok, message} =
              Chat.create_message(channel, "private-visitor", "private-ip-hash", %{
@@ -39,7 +39,7 @@ defmodule SlopDimension.ContentModerationTest do
   end
 
   test "rejected content stores metadata only and creates no public or media records" do
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated reject"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated reject"})
     body = "[reject] secret rejected content"
     Repo.delete_all(Oban.Job)
 
@@ -64,7 +64,7 @@ defmodule SlopDimension.ContentModerationTest do
   end
 
   test "provider failure queues authenticated ciphertext and later approval publishes once" do
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated queue"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated queue"})
     body = "[classifier-error] delayed but safe"
 
     assert {:ok, {:queued, pending}} =
@@ -142,7 +142,7 @@ defmodule SlopDimension.ContentModerationTest do
   end
 
   test "expired pending content is deleted without becoming a message" do
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated expiry"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated expiry"})
 
     assert {:ok, {:queued, pending}} =
              Chat.create_message(channel, "expiry-visitor", %{
@@ -164,7 +164,7 @@ defmodule SlopDimension.ContentModerationTest do
   end
 
   test "queued content is discarded if its channel is archived before retry" do
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated archive race"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated archive race"})
 
     assert {:ok, {:queued, pending}} =
              Chat.create_message(channel, "archived-queue-visitor", %{
@@ -214,7 +214,7 @@ defmodule SlopDimension.ContentModerationTest do
   end
 
   test "message admission enforces the session rate limit before classification" do
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated rate boundary"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated rate boundary"})
     visitor_id = "rate-boundary-#{System.unique_integer([:positive])}"
 
     for number <- 1..6 do
@@ -239,7 +239,7 @@ defmodule SlopDimension.ContentModerationTest do
         password: "a sufficiently secure password"
       })
 
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated ban boundary"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated ban boundary"})
     visitor_id = "banned-classifier-visitor"
 
     assert {:ok, _ban} =

@@ -33,6 +33,8 @@ defmodule SlopDimension.Media do
 
   def viewer_reaction(media_id, visitor_id)
       when is_integer(media_id) and is_binary(visitor_id) do
+    visitor_id = SlopDimension.Accounts.canonical_visitor_id(visitor_id)
+
     case Repo.get_by(MediaReaction, message_media_id: media_id, visitor_id: visitor_id) do
       nil -> nil
       reaction -> reaction.kind
@@ -54,6 +56,8 @@ defmodule SlopDimension.Media do
   def record_reaction(channel_id, media_id, visitor_id, kind)
       when is_integer(channel_id) and is_integer(media_id) and is_binary(visitor_id) and
              visitor_id != "" and kind in ["like", "dislike"] do
+    visitor_id = SlopDimension.Accounts.canonical_visitor_id(visitor_id)
+
     Repo.transaction(fn ->
       case current_reactable_media(channel_id, media_id) do
         nil -> Repo.rollback(:not_current)

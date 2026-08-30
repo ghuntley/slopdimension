@@ -41,7 +41,9 @@ defmodule SlopDimension.ModerationPropertyTest do
           ) do
       raw = "#{a}.#{b}.#{c}.#{d}"
       hash = Moderation.hash_ip(raw)
-      {:ok, channel} = Chat.create_channel(%{name: "IP #{System.unique_integer([:positive])}"})
+
+      {:ok, channel} =
+        Chat.create_channel(user_scope(), %{name: "IP #{System.unique_integer([:positive])}"})
 
       {:ok, raw_message} =
         Chat.create_message(channel, "raw-#{channel.id}", raw, %{
@@ -62,7 +64,7 @@ defmodule SlopDimension.ModerationPropertyTest do
 
   test "message removal and its audit event commit together" do
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Moderated"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Moderated"})
 
     {:ok, message} =
       Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "remove me"})
@@ -75,7 +77,7 @@ defmodule SlopDimension.ModerationPropertyTest do
 
   test "a failed moderation mutation creates no audit event and changes no target" do
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
-    {:ok, channel} = Chat.create_channel(%{name: "Rollback"})
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Rollback"})
 
     {:ok, message} =
       Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "keep me"})

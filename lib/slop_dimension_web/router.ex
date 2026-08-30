@@ -2,6 +2,7 @@ defmodule SlopDimensionWeb.Router do
   use SlopDimensionWeb, :router
 
   import SlopDimensionWeb.AdminAuth
+  import SlopDimensionWeb.UserAuth
 
   pipeline :browser do
     plug :accepts, ["html"]
@@ -12,6 +13,7 @@ defmodule SlopDimensionWeb.Router do
     plug :put_secure_browser_headers
     plug SlopDimensionWeb.VisitorIdentity
     plug :fetch_current_scope_for_admin
+    plug :fetch_current_scope_for_user
   end
 
   pipeline :api do
@@ -24,12 +26,27 @@ defmodule SlopDimensionWeb.Router do
   end
 
   scope "/", SlopDimensionWeb do
+    pipe_through [:browser, :require_authenticated_user]
+
+    live_session :user_required, on_mount: [{SlopDimensionWeb.UserLiveAuth, :require_user}] do
+      live "/channels/new", ChannelNewLive, :new
+    end
+  end
+
+  scope "/", SlopDimensionWeb do
     pipe_through :browser
 
-    live "/", ChannelIndexLive, :index
-    live "/channels/:slug", ChannelLive, :show
+    live_session :public, on_mount: [{SlopDimensionWeb.UserLiveAuth, :mount}] do
+      live "/", ChannelIndexLive, :index
+      live "/channels/:slug", ChannelLive, :show
+    end
+
     get "/profile", ProfileController, :edit
     put "/profile", ProfileController, :update
+    get "/account", UserSessionController, :new
+    post "/account", UserSessionController, :create
+    get "/account/magic/:token", UserSessionController, :confirm
+    delete "/account/logout", UserSessionController, :delete
   end
 
   scope "/", SlopDimensionWeb do
