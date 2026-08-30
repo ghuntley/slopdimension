@@ -1,0 +1,36 @@
+---
+name: slopdimension-moderation-security
+description: Implement or review SlopDimension admin authentication, authorization, audits, tombstones, channel archival, visitor bans, rate limiting, or privacy-safe client-IP handling. Use whenever a change affects moderation authority or sensitive identifiers.
+---
+
+# SlopDimension Moderation and Security
+
+Read [ADR 0003](../../../docs/adr/0003-separate-anonymous-visitors-from-admin-accounts.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), [ADR 0005](../../../docs/adr/0005-use-auditable-privacy-preserving-moderation.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing authentication or moderation.
+
+## Enforce authority in the domain
+
+- Authenticate admins with enabled database accounts, secure password hashes, and dedicated admin sessions. Enforce authorization in protected routing and again at context mutation boundaries.
+- Keep one equal-privilege admin role. Prevent an admin from disabling itself or the final enabled administrator.
+- Restrict initial creation and password recovery to operator release tasks; never log or audit passwords, password hashes, reset material, or session secrets.
+- Treat public visitor IDs as anonymous continuity, not authentication.
+
+## Make moderation transactional and reviewable
+
+- Commit each successful administrative mutation and exactly one immutable audit event in the same transaction. Failed mutations create no audit event.
+- Audit actor, action, target, time, required reason, and sanitized metadata. Do not expose original removed bodies outside authorized audit views.
+- Render removed messages as public tombstones while retaining the original body for audit review.
+- Archiving removes a channel from public discovery, blocks new messages, notifies connected visitors, and leaves an admin-only read view. Restoration is also audited.
+- Ban site-wide by visitor session ID. Default to 24 hours, require a reason, permit custom or permanent expiry, and support revocation or extension. Check bans at connection and mutation boundaries and propagate enforcement immediately.
+
+## Minimize sensitive network data
+
+- Never persist or audit raw IP addresses. Normalize the trusted client address and derive a keyed HMAC with a dedicated deployment secret before storage.
+- Accept forwarded client addresses only through explicitly configured trusted proxy behavior. Treat missing or untrusted address data as unavailable rather than guessing.
+- Make IP coverage optional because shared addresses can block unrelated visitors.
+- Keep message and channel-creation limits per anonymous session: six messages per ten seconds and three channel creations per hour. Keep counters and recent rejection activity supervised but restart-ephemeral.
+
+## Test security invariants
+
+Inject a controllable clock into ban and rate-limit logic. Use StreamData generated command sequences to prove expiry/revocation, window boundaries, archive/restore transitions, and final-admin safeguards. Add properties for normalized-IP HMAC determinism, raw-IP non-retention, and the exactly-one-audit-event transaction rule; cap expensive database properties at 25 runs.
+
+Use example tests for login/logout, disabled accounts, route protection, release tasks, audit-view authorization, immediate LiveView enforcement, and trusted-proxy integration. Assert both allowed and denied paths. Run formatting, warning-free compilation, relevant properties, and focused security tests.

@@ -1,0 +1,23 @@
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv
+
+# pre-commit
+.pre-commit-config.yaml
+
+# Elixir/Phoenix build artifacts
+/_build/
+/deps/
+/doc/
+/cover/
+/priv/static/assets/
+/priv/static/cache_manifest.json
+/.elixir_ls/
+erl_crash.dump
+
+# Generated message-video archives
+/var/

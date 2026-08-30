@@ -1,0 +1,561 @@
+defmodule SlopDimensionWeb.AdminLive do
+  use SlopDimensionWeb, :live_view
+
+  alias SlopDimension.{Accounts, Chat, Media, Moderation}
+  alias SlopDimensionWeb.Presence
+
+  @impl true
+  def mount(_params, _session, socket) do
+    {:ok, socket |> assign(:audit_filter, "") |> load()}
+  end
+
+  @impl true
+  def handle_params(_params, _uri, socket), do: {:noreply, load(socket)}
+
+  @impl true
+  def handle_event("archive", %{"resource_id" => id, "reason" => reason}, socket) do
+    channel = Chat.get_channel!(id)
+
+    result =
+      if channel.archived_at,
+        do: Moderation.restore_channel(admin(socket), channel, reason),
+        else: Moderation.archive_channel(admin(socket), channel, reason)
+
+    {:noreply, result_flash(load(socket), result, "Channel status updated.")}
+  end
+
+  def handle_event("delete-message", %{"resource_id" => id, "reason" => reason}, socket) do
+    result = Moderation.delete_message(admin(socket), Chat.get_message!(id), reason)
+    {:noreply, result_flash(load(socket), result, "Message removed.")}
+  end
+
+  def handle_event(
+        "edit-channel",
+        %{"resource_id" => id, "reason" => reason, "channel" => attrs},
+        socket
+      ) do
+    result = Moderation.update_channel(admin(socket), Chat.get_channel!(id), attrs, reason)
+    {:noreply, result_flash(load(socket), result, "Channel updated.")}
+  end
+
+  def handle_event("ban", params, socket) do
+    attrs = %{
+      "visitor_id" => params["visitor_id"],
+      "ip_hash" =>
+        if(params["include_ip"] == "true", do: blank_to_nil(params["ip_hash"]), else: nil),
+      "reason" => params["reason"],
+      "expires_at" => params["expires_at"],
+      "permanent" => params["permanent"]
+    }
+
+    result = Moderation.ban_visitor(admin(socket), attrs)
+
+    case result do
+      {:ok, ban} ->
+        Phoenix.PubSub.broadcast(
+          SlopDimension.PubSub,
+          Chat.visitor_topic(ban.visitor_id),
+          {:banned, ban}
+        )
+
+        {:noreply, load(socket) |> put_flash(:info, "Visitor banned.")}
+
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, error_text(changeset))}
+    end
+  end
+
+  def handle_event("revoke-ban", %{"id" => id}, socket) do
+    ban = Enum.find(socket.assigns.bans, &(&1.id == String.to_integer(id)))
+    result = Moderation.revoke_ban(admin(socket), ban, "Revoked from admin console")
+    {:noreply, result_flash(load(socket), result, "Ban revoked.")}
+  end
+
+  def handle_event("update-ban", %{"resource_id" => id, "reason" => reason} = params, socket) do
+    ban = Enum.find(socket.assigns.bans, &(&1.id == String.to_integer(id)))
+    expires_at = if params["permanent"] == "true", do: nil, else: params["expires_at"]
+    result = Moderation.update_ban(admin(socket), ban, %{"expires_at" => expires_at}, reason)
+    {:noreply, result_flash(load(socket), result, "Ban updated.")}
+  end
+
+  def handle_event("filter-audit", %{"filter" => filter}, socket) do
+    {:noreply, socket |> assign(:audit_filter, filter) |> load()}
+  end
+
+  def handle_event("create-admin", %{"admin" => attrs}, socket) do
+    result = Accounts.create_admin(admin(socket), attrs)
+    {:noreply, result_flash(load(socket), result, "Administrator created.")}
+  end
+
+  def handle_event("toggle-admin", %{"id" => id}, socket) do
+    target = Accounts.get_admin!(id)
+    result = Accounts.set_admin_enabled(admin(socket), target, !target.enabled)
+    {:noreply, result_flash(load(socket), result, "Administrator status updated.")}
+  end
+
+  def handle_event("retry-media", %{"id" => id}, socket) do
+    media = Enum.find(socket.assigns.media, &(&1.id == String.to_integer(id)))
+
+    {:noreply,
+     result_flash(
+       load(socket),
+       Moderation.retry_media(admin(socket), media),
+       "Media encoding queued."
+     )}
+  end
+
+  defp load(socket) do
+    channels = Chat.list_all_channels()
+
+    socket
+    |> assign(:stats, Chat.stats())
+    |> assign(:connected_visitors, connected_visitors(channels))
+    |> assign(:channels, channels)
+    |> assign(:channel_messages, Map.new(channels, &{&1.id, Chat.recent_messages(&1, 20)}))
+    |> assign(:bans, Moderation.list_bans())
+    |> assign(:admins, Accounts.list_admins())
+    |> assign(
+      :audit_events,
+      Moderation.list_audit_events(100, Map.get(socket.assigns, :audit_filter, ""))
+    )
+    |> assign(:rate_activity, Moderation.rate_limit_activity())
+    |> assign(:media, Media.list_media())
+    |> assign(:media_operations, Media.operations())
+    |> assign(:admin_form, to_form(%{"email" => "", "password" => ""}, as: "admin"))
+  end
+
+  defp admin(socket), do: socket.assigns.current_scope.admin
+  defp blank_to_nil(value) when value in [nil, ""], do: nil
+  defp blank_to_nil(value), do: value
+
+  defp connected_visitors(channels) do
+    channels
+    |> Enum.flat_map(fn channel -> Presence.list(Chat.room_topic(channel)) |> Map.keys() end)
+    |> MapSet.new()
+    |> MapSet.size()
+  end
+
+  defp result_flash(socket, {:ok, _}, message), do: put_flash(socket, :info, message)
+
+  defp result_flash(socket, {:error, reason}, _message),
+    do: put_flash(socket, :error, error_text(reason))
+
+  defp error_text(%Ecto.Changeset{} = changeset),
+    do: "Could not save: #{inspect(changeset.errors)}"
+
+  defp error_text(reason), do: reason |> to_string() |> String.replace("_", " ")
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash} current_scope={@current_scope}>
+      <div class="mx-auto max-w-7xl">
+        <header class="flex flex-col gap-5 border-b border-slate-800 pb-7 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p class="text-xs font-bold uppercase tracking-[0.3em] text-rose-400">Operations</p><h1 class="mt-3 text-4xl font-black text-white">
+              Control room
+            </h1><p class="mt-2 text-slate-400">Signed in as {@current_scope.admin.email}</p>
+          </div>
+          <.link
+            href={~p"/admin/logout"}
+            method="delete"
+            class="rounded-xl border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:border-slate-500"
+          >Log out</.link>
+        </header>
+
+        <nav class="mt-6 flex flex-wrap gap-2" aria-label="Administration">
+          <.link
+            :for={{label, path} <- admin_nav()}
+            patch={path}
+            class="rounded-full border border-slate-700 px-4 py-2 text-sm text-slate-300 transition hover:border-cyan-400 hover:text-white"
+          >{label}</.link>
+        </nav>
+
+        <%= case @live_action do %>
+          <% :index -> %>
+            <.dashboard
+              stats={@stats}
+              connected={@connected_visitors}
+              bans={@bans}
+              activity={@rate_activity}
+            />
+          <% :channels -> %>
+            <.channels_panel channels={@channels} messages={@channel_messages} />
+          <% :bans -> %>
+            <.bans_panel bans={@bans} />
+          <% :admins -> %>
+            <.admins_panel admins={@admins} form={@admin_form} current_admin={@current_scope.admin} />
+          <% :audit -> %>
+            <.audit_panel events={@audit_events} filter={@audit_filter} />
+          <% :media -> %>
+            <.media_panel media={@media} operations={@media_operations} />
+        <% end %>
+      </div>
+    </Layouts.app>
+    """
+  end
+
+  attr :stats, :map, required: true
+  attr :connected, :integer, required: true
+  attr :bans, :list, required: true
+  attr :activity, :map, required: true
+
+  defp dashboard(assigns) do
+    ~H"""
+    <section id="admin-dashboard" class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <.metric label="Active channels" value={@stats.channels} /><.metric
+        label="Connected visitors"
+        value={@connected}
+      /><.metric
+        label="Messages · 24h"
+        value={@stats.recent_messages}
+      /><.metric
+        label="Active bans"
+        value={
+          Enum.count(@bans, &SlopDimension.Moderation.Ban.active?(&1, DateTime.utc_now(:second)))
+        }
+      />
+      <div class="sm:col-span-2 lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900 p-6">
+        <h2 class="font-bold text-white">Recent throttle rejections</h2><p class="mt-2 text-sm text-slate-400">
+          Ephemeral since the last application restart.
+        </p><ul class="mt-4 space-y-2 text-sm text-slate-300">
+          <li :for={item <- Enum.take(@activity.rejections, 10)}>
+            {item.action} · {String.slice(item.visitor_id, 0, 8)} · {item.at}
+          </li><li :if={@activity.rejections == []} class="text-slate-600">No recent rejections.</li>
+        </ul>
+      </div>
+    </section>
+    """
+  end
+
+  attr :label, :string, required: true
+  attr :value, :any, required: true
+
+  defp metric(assigns) do
+    ~H"""
+    <div class="rounded-2xl border border-slate-800 bg-slate-900 p-6">
+      <p class="text-sm text-slate-500">{@label}</p><p class="mt-2 text-4xl font-black text-white">
+        {@value}
+      </p>
+    </div>
+    """
+  end
+
+  attr :channels, :list, required: true
+  attr :messages, :map, required: true
+
+  defp channels_panel(assigns) do
+    ~H"""
+    <section id="admin-channels" class="mt-8 space-y-6">
+      <article
+        :for={channel <- @channels}
+        class="rounded-2xl border border-slate-800 bg-slate-900 p-6"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 class="text-xl font-bold text-white">#{channel.name}</h2><p class="text-sm text-slate-400">
+              {channel.topic}
+            </p>
+          </div><.form
+            for={to_form(%{}, as: :moderation)}
+            id={"channel-state-#{channel.id}"}
+            phx-submit="archive"
+            class="flex gap-2"
+          >
+            <input type="hidden" name="resource_id" value={channel.id} /><input
+              name="reason"
+              required
+              placeholder="Reason"
+              class="rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm"
+            /><button class="rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-slate-950">{if channel.archived_at,
+              do: "Restore",
+              else: "Archive"}</button>
+          </.form>
+        </div>
+        <.form
+          for={to_form(%{"name" => channel.name, "topic" => channel.topic || ""}, as: :channel)}
+          id={"edit-channel-#{channel.id}"}
+          phx-submit="edit-channel"
+          class="mt-4 grid gap-2 sm:grid-cols-[1fr_2fr_1fr_auto]"
+        >
+          <input type="hidden" name="resource_id" value={channel.id} />
+          <input
+            name="channel[name]"
+            value={channel.name}
+            maxlength="50"
+            required
+            class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+          />
+          <input
+            name="channel[topic]"
+            value={channel.topic}
+            maxlength="160"
+            placeholder="Topic"
+            class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+          />
+          <input
+            name="reason"
+            required
+            placeholder="Edit reason"
+            class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+          />
+          <button class="rounded-lg border border-cyan-500/40 px-4 py-2 text-sm text-cyan-300">Save</button>
+        </.form>
+        <div class="mt-5 space-y-2">
+          <div
+            :for={message <- Map.fetch!(@messages, channel.id)}
+            class="rounded-xl bg-slate-950/70 p-4"
+          >
+            <%= if message.deleted_at do %>
+              <p class="italic text-slate-600">Removed: {message.body}</p>
+            <% else %>
+              <p class="text-sm text-slate-200">
+                <strong class="text-cyan-300">{message.nickname}</strong> {message.body}
+              </p><div class="mt-3 flex flex-wrap gap-2">
+                <.form
+                  for={to_form(%{}, as: :moderation)}
+                  id={"delete-message-#{message.id}"}
+                  phx-submit="delete-message"
+                  class="flex gap-2"
+                >
+                  <input type="hidden" name="resource_id" value={message.id} /><input
+                    name="reason"
+                    required
+                    placeholder="Removal reason"
+                    class="rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs"
+                  /><button class="text-xs font-semibold text-rose-300">Remove</button>
+                </.form><.form
+                  for={to_form(%{}, as: :ban)}
+                  id={"ban-message-#{message.id}"}
+                  phx-submit="ban"
+                  class="flex gap-2"
+                >
+                  <input type="hidden" name="visitor_id" value={message.visitor_id} /><input
+                    type="hidden"
+                    name="ip_hash"
+                    value={message.ip_hash}
+                  /><input
+                    name="reason"
+                    required
+                    placeholder="Ban reason"
+                    class="rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs"
+                  /><label class="flex items-center gap-1 text-xs text-slate-400"><input
+                    type="checkbox"
+                    name="include_ip"
+                    value="true"
+                  />
+                  Include IP hash</label><button class="text-xs font-semibold text-amber-300">Ban 24h</button>
+                </.form>
+              </div>
+            <% end %>
+          </div>
+        </div>
+      </article>
+    </section>
+    """
+  end
+
+  attr :bans, :list, required: true
+
+  defp bans_panel(assigns) do
+    ~H"""
+    <section id="admin-bans" class="mt-8 space-y-3">
+      <article
+        :for={ban <- @bans}
+        class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-5"
+      >
+        <div>
+          <p class="font-mono text-sm text-white">{ban.visitor_id}</p><p class="mt-1 text-sm text-slate-400">
+            {ban.reason} · until {ban.expires_at || "permanent"}
+          </p>
+        </div><div
+          :if={SlopDimension.Moderation.Ban.active?(ban, DateTime.utc_now(:second))}
+          class="flex flex-col gap-2"
+        >
+          <.form
+            for={to_form(%{}, as: :ban_update)}
+            id={"update-ban-#{ban.id}"}
+            phx-submit="update-ban"
+            class="flex flex-wrap gap-2"
+          >
+            <input type="hidden" name="resource_id" value={ban.id} /><input
+              type="datetime-local"
+              name="expires_at"
+              class="rounded-lg border border-slate-700 bg-slate-950 px-2 text-xs"
+            /><label class="flex items-center gap-1 text-xs text-slate-400"><input
+              type="checkbox"
+              name="permanent"
+              value="true"
+            />
+            Permanent</label><input
+              name="reason"
+              required
+              placeholder="Change reason"
+              class="rounded-lg border border-slate-700 bg-slate-950 px-2 text-xs"
+            /><button class="text-xs font-semibold text-cyan-300">Update</button>
+          </.form><button
+            phx-click="revoke-ban"
+            phx-value-id={ban.id}
+            class="self-end rounded-lg border border-rose-500/40 px-3 py-2 text-sm text-rose-300"
+          >Revoke</button>
+        </div>
+      </article>
+    </section>
+    """
+  end
+
+  attr :admins, :list, required: true
+  attr :form, :map, required: true
+  attr :current_admin, :map, required: true
+
+  defp admins_panel(assigns) do
+    ~H"""
+    <section id="admin-admins" class="mt-8 grid gap-6 lg:grid-cols-2">
+      <div class="space-y-3">
+        <article
+          :for={admin <- @admins}
+          class="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-900 p-5"
+        >
+          <div>
+            <p class="font-semibold text-white">{admin.email}</p><p class="text-sm text-slate-500">
+              {if admin.enabled, do: "Enabled", else: "Disabled"}
+            </p>
+          </div><button
+            disabled={admin.id == @current_admin.id}
+            phx-click="toggle-admin"
+            phx-value-id={admin.id}
+            class="text-sm text-cyan-300 disabled:text-slate-700"
+          >{if admin.enabled, do: "Disable", else: "Enable"}</button>
+        </article>
+      </div><.form
+        for={@form}
+        id="create-admin-form"
+        phx-submit="create-admin"
+        class="h-fit space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6"
+      >
+        <h2 class="text-xl font-bold text-white">Create administrator</h2><.input
+          field={@form[:email]}
+          type="email"
+          label="Email"
+          required
+        /><.input
+          field={@form[:password]}
+          type="password"
+          label="Temporary password"
+          minlength="12"
+          required
+        /><.button class="w-full rounded-xl bg-cyan-400 px-4 py-3 font-bold text-slate-950">Create admin</.button>
+      </.form>
+    </section>
+    """
+  end
+
+  attr :events, :list, required: true
+  attr :filter, :string, required: true
+
+  defp audit_panel(assigns) do
+    ~H"""
+    <section id="admin-audit" class="mt-8 overflow-hidden rounded-2xl border border-slate-800">
+      <.form
+        for={to_form(%{"filter" => @filter})}
+        id="audit-filter-form"
+        phx-change="filter-audit"
+        class="border-b border-slate-800 bg-slate-900 p-4"
+      >
+        <input
+          name="filter"
+          value={@filter}
+          placeholder="Filter by action, target, or reason"
+          phx-debounce="300"
+          class="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm"
+        />
+      </.form>
+      <table class="w-full text-left text-sm">
+        <thead class="bg-slate-900 text-slate-400">
+          <tr>
+            <th class="p-4">Time</th><th class="p-4">Actor</th><th class="p-4">Action</th><th class="p-4">
+              Target
+            </th><th class="p-4">Reason</th>
+          </tr>
+        </thead><tbody class="divide-y divide-slate-800">
+          <tr :for={event <- @events} class="bg-slate-950/60 text-slate-300">
+            <td class="p-4">{event.inserted_at}</td><td class="p-4">{event.admin.email}</td><td class="p-4 font-mono text-cyan-300">
+              {event.action}
+            </td><td class="p-4">{event.target_type}:{event.target_id}</td><td class="p-4">
+              {event.reason}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    """
+  end
+
+  defp admin_nav,
+    do: [
+      {"Overview", ~p"/admin"},
+      {"Channels", ~p"/admin/channels"},
+      {"Bans", ~p"/admin/bans"},
+      {"Admins", ~p"/admin/admins"},
+      {"Media", ~p"/admin/media"},
+      {"Audit", ~p"/admin/audit"}
+    ]
+
+  attr :media, :list, required: true
+  attr :operations, :map, required: true
+
+  defp media_panel(assigns) do
+    ~H"""
+    <section id="admin-media" class="mt-8 space-y-3">
+      <div class="grid gap-3 sm:grid-cols-3">
+        <.metric label="Ready clips" value={Map.get(@operations.states, "ready", 0)} />
+        <.metric label="Failed clips" value={Map.get(@operations.states, "failed", 0)} />
+        <.metric label="Oldest queued job · seconds" value={@operations.queue_age_seconds} />
+      </div>
+      <div id="media-stream-status" class="overflow-hidden rounded-2xl border border-slate-800">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-slate-900 text-slate-400">
+            <tr>
+              <th class="p-3">Channel</th><th class="p-3">Feed</th><th class="p-3">Heartbeat</th><th class="p-3">
+                Error
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800">
+            <tr :for={stream <- @operations.streams} class="bg-slate-950 text-slate-300">
+              <td class="p-3">#{stream.channel.name}</td><td class="p-3">{stream.state}</td><td class="p-3">
+                {stream.last_heartbeat_at || "—"}
+              </td><td class="p-3 text-rose-300">{stream.last_error || "—"}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <article :for={item <- @media} class="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p class="font-semibold text-white">#{item.channel.name} · message {item.message_id}</p>
+            <p class="text-sm text-slate-400">{item.state} · attempts {item.attempts}</p>
+            <p :if={item.last_error} class="mt-2 max-w-3xl text-xs text-rose-300">
+              {item.last_error}
+            </p>
+          </div>
+          <div class="flex gap-3">
+            <.link
+              :if={item.relative_path}
+              href={~p"/admin/media/#{item.id}"}
+              target="_blank"
+              class="text-sm text-cyan-300"
+            >Play</.link>
+            <button
+              :if={item.state == "failed" or (item.state == "hidden" and item.last_error)}
+              phx-click="retry-media"
+              phx-value-id={item.id}
+              class="text-sm text-amber-300"
+            >Retry</button>
+          </div>
+        </div>
+      </article>
+    </section>
+    """
+  end
+end

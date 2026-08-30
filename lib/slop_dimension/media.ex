@@ -1,0 +1,591 @@
+defmodule SlopDimension.Media do
+  import Ecto.Query, warn: false
+
+  alias Ecto.Multi
+  alias SlopDimension.Chat.{Channel, Message}
+  alias SlopDimension.Media.{ChannelActor, ChannelStream, EncodeWorker, MessageMedia, Storage}
+  alias SlopDimension.Repo
+
+  @width 1280
+  @height 720
+
+  def enabled?, do: Application.get_env(:slop_dimension, :media_enabled, false)
+  def encoder_enabled?, do: Application.get_env(:slop_dimension, :media_encoder_enabled, false)
+
+  def coordinator_enabled?,
+    do: Application.get_env(:slop_dimension, :media_coordinator_enabled, false)
+
+  def storage_required?, do: encoder_enabled?() or coordinator_enabled?()
+  def topic(channel_id), do: "media:#{channel_id}"
+
+  def duration_ms(body) when is_binary(body) do
+    body
+    |> String.graphemes()
+    |> length()
+    |> then(&round((4 + &1 / 18) * 1_000))
+    |> min(15_000)
+    |> max(4_000)
+  end
+
+  def advance_cursor(nil, candidate), do: candidate
+  def advance_cursor(current, candidate), do: max(current, candidate)
+
+  def archive_state("hidden", _event), do: "hidden"
+  def archive_state(_state, :encoded), do: "ready"
+  def archive_state(_state, {:failed, true}), do: "failed"
+  def archive_state(_state, {:failed, false}), do: "pending"
+
+  def enqueue_for_message(%Multi{} = multi, message_key) do
+    multi
+    |> Multi.insert(:media, fn %{^message_key => message} ->
+      MessageMedia.changeset(%MessageMedia{}, %{
+        message_id: message.id,
+        channel_id: message.channel_id
+      })
+    end)
+    |> Oban.insert(:media_job, fn %{^message_key => message} ->
+      EncodeWorker.new(%{message_id: message.id})
+    end)
+  end
+
+  def get_by_message(message_id), do: Repo.get_by(MessageMedia, message_id: message_id)
+
+  def get_media(id) do
+    case Repo.get(MessageMedia, id) do
+      nil -> nil
+      media -> Repo.preload(media, [:message, :channel])
+    end
+  end
+
+  def list_media(limit \\ 200) do
+    MessageMedia
+    |> order_by([m], desc: m.inserted_at, desc: m.id)
+    |> limit(^limit)
+    |> preload([:message, :channel])
+    |> Repo.all()
+  end
+
+  def operations do
+    states =
+      MessageMedia
+      |> group_by([m], m.state)
+      |> select([m], {m.state, count(m.id)})
+      |> Repo.all()
+      |> Map.new()
+
+    streams =
+      ChannelStream
+      |> order_by([s], asc: s.channel_id)
+      |> preload(:channel)
+      |> Repo.all()
+
+    oldest_job_at =
+      Oban.Job
+      |> where([j], j.queue == "media" and j.state in ["available", "scheduled", "retryable"])
+      |> select([j], min(j.scheduled_at))
+      |> Repo.one()
+
+    queue_age_seconds =
+      if oldest_job_at, do: max(DateTime.diff(DateTime.utc_now(), oldest_job_at), 0), else: 0
+
+    %{states: states, streams: streams, queue_age_seconds: queue_age_seconds}
+  end
+
+  def backfill do
+    prepare_streams()
+    run_backfill_batches(0)
+  end
+
+  def backfill_batch(after_id, limit \\ 500) do
+    if after_id == 0, do: prepare_streams()
+
+    messages =
+      Message
+      |> where([m], m.id > ^after_id and is_nil(m.deleted_at))
+      |> order_by([m], asc: m.id)
+      |> limit(^limit)
+      |> Repo.all()
+
+    result =
+      Enum.reduce_while(messages, :ok, fn message, :ok ->
+        case get_by_message(message.id) do
+          nil ->
+            case insert_backfill(message) do
+              {:ok, _changes} -> {:cont, :ok}
+              {:error, _step, reason, _changes} -> {:halt, {:error, reason}}
+            end
+
+          _media ->
+            {:cont, :ok}
+        end
+      end)
+
+    case {result, List.last(messages)} do
+      {{:error, reason}, _message} -> {:error, reason}
+      {:ok, nil} -> :done
+      {:ok, message} when length(messages) == limit -> {:cont, message.id}
+      {:ok, _message} -> :done
+    end
+  end
+
+  defp run_backfill_batches(after_id) do
+    case backfill_batch(after_id) do
+      {:cont, next_id} -> run_backfill_batches(next_id)
+      :done -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp prepare_streams do
+    Channel
+    |> Repo.all()
+    |> Enum.each(&seed_stream(&1.id))
+  end
+
+  defp insert_backfill(message) do
+    Multi.new()
+    |> Multi.insert(
+      :media,
+      MessageMedia.changeset(%MessageMedia{}, %{
+        message_id: message.id,
+        channel_id: message.channel_id
+      }),
+      on_conflict: :nothing,
+      conflict_target: :message_id
+    )
+    |> Oban.insert(:media_job, EncodeWorker.new(%{message_id: message.id}))
+    |> Repo.transaction()
+  end
+
+  defp seed_stream(channel_id) do
+    if is_nil(Repo.get_by(ChannelStream, channel_id: channel_id)) do
+      %ChannelStream{}
+      |> ChannelStream.changeset(%{
+        channel_id: channel_id,
+        last_delivered_message_id: replay_boundary_for_channel(channel_id)
+      })
+      |> Repo.insert(on_conflict: :nothing, conflict_target: :channel_id)
+    end
+  end
+
+  def replay_boundary(descending_message_ids, limit \\ 100),
+    do: Enum.at(descending_message_ids, limit)
+
+  defp replay_boundary_for_channel(channel_id) do
+    Message
+    |> where([m], m.channel_id == ^channel_id and is_nil(m.deleted_at))
+    |> order_by([m], desc: m.inserted_at, desc: m.id)
+    |> limit(101)
+    |> select([m], m.id)
+    |> Repo.all()
+    |> replay_boundary()
+  end
+
+  def retry_changeset(%MessageMedia{state: "failed"} = media),
+    do: MessageMedia.changeset(media, %{state: "pending", last_error: nil})
+
+  def retry_changeset(%MessageMedia{state: "hidden", last_error: error} = media)
+      when is_binary(error),
+      do: MessageMedia.changeset(media, %{last_error: nil})
+
+  def retry_changeset(%MessageMedia{} = media),
+    do: Ecto.Changeset.add_error(MessageMedia.changeset(media, %{}), :state, "must be failed")
+
+  def encode_message(message_id, attempt) do
+    media = Repo.get_by!(MessageMedia, message_id: message_id)
+    message = Message |> Repo.get!(message_id) |> Repo.preload(:channel)
+
+    cond do
+      media.state in ["ready", "hidden"] and archive_exists?(media) -> :ok
+      true -> do_encode(media, message, attempt)
+    end
+  end
+
+  def ensure_system_cards do
+    Enum.each(
+      [idle: "Waiting for the next message", failure: "A message could not be rendered"],
+      fn {kind, text} ->
+        path = system_card_path(kind)
+
+        unless File.regular?(path) do
+          :ok = File.mkdir_p(Path.dirname(path))
+          text_path = path <> ".txt"
+          temp = path <> ".tmp.mp4"
+          File.write!(text_path, "SLOP DIMENSION\n\n#{text}")
+          {_, 0} = run_ffmpeg(text_path, temp, 5_000)
+          :ok = File.rename(temp, path)
+          File.rm(text_path)
+        end
+      end
+    )
+
+    :ok
+  end
+
+  def system_card_path(kind) when kind in [:idle, :failure] do
+    {:ok, path} = Storage.absolute_path(Path.join("_system", "#{kind}.mp4"))
+    path
+  end
+
+  defp do_encode(media, message, attempt) do
+    {_, _} =
+      MessageMedia
+      |> where([m], m.id == ^media.id and m.state != "hidden")
+      |> Repo.update_all(set: [state: "encoding", attempts: attempt, last_error: nil])
+
+    relative = Storage.relative_path(message.channel_id, message.id, message.body)
+    {:ok, destination} = Storage.absolute_path(relative)
+    :ok = File.mkdir_p(Path.dirname(destination))
+    temp = destination <> ".#{System.unique_integer([:positive])}.tmp.mp4"
+    text = card_text(message)
+    text_path = destination <> ".#{System.unique_integer([:positive])}.txt"
+
+    try do
+      File.write!(text_path, text)
+
+      case run_ffmpeg(text_path, temp, duration_ms(message.body)) do
+        {_, 0} ->
+          case probe_video(temp) do
+            :ok -> finish_encode(media, temp, relative)
+            {:error, reason} -> fail_encode(media, attempt, reason)
+          end
+
+        {output, _} ->
+          fail_encode(media, attempt, output)
+      end
+    after
+      File.rm(text_path)
+      File.rm(temp)
+    end
+  rescue
+    error -> fail_encode(media, attempt, Exception.message(error))
+  end
+
+  defp run_ffmpeg(text_path, output_path, duration) do
+    seconds = :erlang.float_to_binary(duration / 1_000, decimals: 3)
+    font = Application.fetch_env!(:slop_dimension, :media_font_path)
+
+    filter =
+      "drawtext=fontfile=#{font}:textfile=#{text_path}:reload=0:expansion=none:" <>
+        "fontcolor=white:fontsize=42:line_spacing=14:x=80:y=100"
+
+    System.cmd(
+      System.find_executable("ffmpeg") || "ffmpeg",
+      [
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=0x07111f:s=#{@width}x#{@height}:r=30:d=#{seconds}",
+        "-vf",
+        filter,
+        "-an",
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "baseline",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        output_path
+      ],
+      stderr_to_stdout: true
+    )
+  end
+
+  defp probe_video(path) do
+    executable = System.find_executable("ffprobe") || "ffprobe"
+
+    case System.cmd(
+           executable,
+           [
+             "-v",
+             "error",
+             "-select_streams",
+             "v:0",
+             "-show_entries",
+             "stream=codec_name,width,height,pix_fmt",
+             "-of",
+             "json",
+             path
+           ],
+           stderr_to_stdout: true
+         ) do
+      {json, 0} -> validate_probe(json)
+      {output, _status} -> {:error, "ffprobe failed: #{String.slice(output, 0, 500)}"}
+    end
+  end
+
+  defp validate_probe(json) do
+    with {:ok, %{"streams" => [stream | _]}} <- Jason.decode(json),
+         "h264" <- stream["codec_name"],
+         @width <- stream["width"],
+         @height <- stream["height"],
+         "yuv420p" <- stream["pix_fmt"] do
+      :ok
+    else
+      _ -> {:error, "ffprobe returned an incompatible video stream"}
+    end
+  end
+
+  defp finish_encode(media, temp, relative) do
+    checksum = file_checksum(temp)
+
+    {:ok, _} = Storage.publish(temp, relative)
+    now = DateTime.utc_now(:second)
+
+    {:ok, updated} =
+      Repo.transaction(fn ->
+        current =
+          MessageMedia
+          |> where([m], m.id == ^media.id)
+          |> lock("FOR UPDATE")
+          |> Repo.one!()
+
+        state = archive_state(current.state, :encoded)
+
+        current
+        |> MessageMedia.changeset(%{
+          state: state,
+          relative_path: relative,
+          checksum: checksum,
+          duration_ms: duration_ms(Repo.get!(Message, media.message_id).body),
+          codec: "h264",
+          width: @width,
+          height: @height,
+          encoded_at: now,
+          last_error: nil
+        })
+        |> Repo.update!()
+      end)
+
+    if updated.state == "ready" do
+      Phoenix.PubSub.broadcast(
+        SlopDimension.PubSub,
+        topic(media.channel_id),
+        {:media_ready, updated}
+      )
+    end
+
+    :ok
+  end
+
+  defp fail_encode(media, attempt, output) do
+    error = output |> to_string() |> String.slice(0, 1_000)
+    terminal? = attempt >= 10
+
+    current = Repo.get!(MessageMedia, media.id)
+
+    next_state = archive_state(current.state, {:failed, terminal?})
+
+    updated =
+      current
+      |> MessageMedia.changeset(%{
+        state: next_state,
+        attempts: attempt,
+        last_error: error
+      })
+      |> Repo.update!()
+
+    if terminal? and updated.state == "failed" do
+      Phoenix.PubSub.broadcast(
+        SlopDimension.PubSub,
+        topic(media.channel_id),
+        {:media_ready, updated}
+      )
+
+      :ok
+    else
+      {:error, error}
+    end
+  end
+
+  def hide_message(repo \\ Repo, message_id) do
+    case get_by_message(message_id) do
+      nil ->
+        {:ok, nil}
+
+      media ->
+        media
+        |> MessageMedia.changeset(%{state: "hidden", hidden_at: DateTime.utc_now(:second)})
+        |> repo.update()
+    end
+  end
+
+  def broadcast_hidden(nil), do: :ok
+
+  def broadcast_hidden(media) do
+    Phoenix.PubSub.broadcast(
+      SlopDimension.PubSub,
+      topic(media.channel_id),
+      {:media_hidden, media}
+    )
+  end
+
+  def next_for_delivery(channel_id) do
+    stream = ensure_stream(channel_id)
+
+    cursor =
+      if stream.last_delivered_message_id,
+        do: Repo.get(Message, stream.last_delivered_message_id),
+        else: nil
+
+    query =
+      MessageMedia
+      |> join(:inner, [mm], m in assoc(mm, :message))
+      |> where([mm, _m], mm.channel_id == ^channel_id)
+      |> where([mm, m], is_nil(m.deleted_at))
+
+    query =
+      if cursor do
+        where(
+          query,
+          [_mm, m],
+          m.inserted_at > ^cursor.inserted_at or
+            (m.inserted_at == ^cursor.inserted_at and m.id > ^cursor.id)
+        )
+      else
+        query
+      end
+
+    media =
+      query
+      |> order_by([mm, m], asc: m.inserted_at, asc: m.id)
+      |> first()
+      |> Repo.one()
+
+    if media && media.state in ["ready", "failed"], do: media
+  end
+
+  def ensure_stream(channel_id) do
+    Repo.get_by(ChannelStream, channel_id: channel_id) ||
+      %ChannelStream{}
+      |> ChannelStream.changeset(%{
+        channel_id: channel_id,
+        last_delivered_message_id: replay_boundary_for_channel(channel_id)
+      })
+      |> Repo.insert!(on_conflict: :nothing, conflict_target: :channel_id)
+      |> then(fn _ -> Repo.get_by!(ChannelStream, channel_id: channel_id) end)
+  end
+
+  def mark_delivered(channel_id, message_id) do
+    stream = ensure_stream(channel_id)
+    candidate = Repo.get!(Message, message_id)
+
+    current =
+      if stream.last_delivered_message_id do
+        message = Repo.get!(Message, stream.last_delivered_message_id)
+        {message.inserted_at, message.id}
+      end
+
+    {_timestamp, cursor_id} = advance_cursor(current, {candidate.inserted_at, candidate.id})
+
+    stream
+    |> ChannelStream.changeset(%{
+      last_delivered_message_id: cursor_id,
+      state: "idle",
+      last_error: nil,
+      last_heartbeat_at: DateTime.utc_now(:second)
+    })
+    |> Repo.update()
+  end
+
+  def mark_publishing(channel_id), do: update_stream(channel_id, "publishing", nil)
+  def mark_idle(channel_id), do: update_stream(channel_id, "idle", nil)
+  def mark_stream_error(channel_id, error), do: update_stream(channel_id, "error", error)
+
+  defp update_stream(channel_id, state, error) do
+    ensure_stream(channel_id)
+    |> ChannelStream.changeset(%{
+      state: state,
+      last_error: error,
+      last_heartbeat_at: DateTime.utc_now(:second)
+    })
+    |> Repo.update()
+  end
+
+  def start_channel(%Channel{} = channel) do
+    DynamicSupervisor.start_child(SlopDimension.Media.ChannelSupervisor, {ChannelActor, channel})
+    |> case do
+      {:error, {:already_started, _}} -> :ok
+      other -> other
+    end
+  end
+
+  def stop_channel(channel_id) do
+    case Registry.lookup(SlopDimension.Media.Registry, channel_id) do
+      [{pid, _}] -> DynamicSupervisor.terminate_child(SlopDimension.Media.ChannelSupervisor, pid)
+      [] -> :ok
+    end
+  end
+
+  def publish_url(channel),
+    do:
+      Application.fetch_env!(:slop_dimension, :media_rtsp_publish_base_url) <> "/" <> channel.slug
+
+  def public_rtsp_url(channel),
+    do:
+      Application.fetch_env!(:slop_dimension, :media_rtsp_public_base_url) <> "/" <> channel.slug
+
+  def hls_path(channel),
+    do:
+      Application.fetch_env!(:slop_dimension, :media_hls_base_path) <>
+        "/" <> channel.slug <> "/index.m3u8"
+
+  def archive_path(%MessageMedia{relative_path: path}) when is_binary(path),
+    do: Storage.absolute_path(path)
+
+  def archive_path(_), do: {:error, :not_ready}
+
+  defp archive_exists?(%MessageMedia{relative_path: nil}), do: false
+
+  defp archive_exists?(media) do
+    with {:ok, path} <- archive_file(media),
+         checksum when is_binary(checksum) <- media.checksum do
+      file_checksum(path) == checksum
+    else
+      _ -> false
+    end
+  end
+
+  defp archive_file(media) do
+    with {:ok, path} <- archive_path(media),
+         true <- File.regular?(path) do
+      {:ok, path}
+    end
+  end
+
+  defp card_text(message) do
+    body = message.body |> String.replace(~r/\s+/u, " ") |> wrap_text(42)
+
+    "SLOP DIMENSION  ·  ##{message.channel.name}\n#{message.nickname}  ·  #{Calendar.strftime(message.inserted_at, "%Y-%m-%d %H:%M UTC")}\n\n#{body}"
+  end
+
+  def wrap_text(text, width) when is_binary(text) and is_integer(width) and width > 0 do
+    text
+    |> String.split(" ")
+    |> Enum.flat_map(&word_chunks(&1, width))
+    |> Enum.reduce([""], fn word, [line | rest] ->
+      candidate = String.trim(line <> " " <> word)
+      if String.length(candidate) <= width, do: [candidate | rest], else: [word, line | rest]
+    end)
+    |> Enum.reverse()
+    |> Enum.join("\n")
+  end
+
+  defp word_chunks(word, width) do
+    word
+    |> String.graphemes()
+    |> Enum.chunk_every(width)
+    |> Enum.map(&Enum.join/1)
+  end
+
+  defp file_checksum(path) do
+    path
+    |> File.stream!([], 64 * 1024)
+    |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+end

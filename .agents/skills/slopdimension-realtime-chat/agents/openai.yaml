@@ -1,0 +1,6 @@
+interface:
+  display_name: "SlopDimension Realtime Chat"
+  short_description: "Implement reliable realtime chat rooms"
+  default_prompt: "Use $slopdimension-realtime-chat to implement or debug this realtime room behavior."
+policy:
+  allow_implicit_invocation: true

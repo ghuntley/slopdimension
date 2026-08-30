@@ -1,0 +1,29 @@
+---
+name: slopdimension-media-streaming
+description: Implement or review SlopDimension message-video encoding, channel actors, MediaMTX RTSP/HLS feeds, media archives, delivery recovery, or media operations.
+---
+
+# SlopDimension Media Streaming
+
+Read ADR 0007 and ADR 0008 completely before changing media behavior. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access or deletion behavior changes.
+
+## Preserve durable ordering
+
+- Commit a message, pending media row, and unique Oban job in one transaction.
+- Encode outside LiveView and never delay realtime chat on FFmpeg, MediaMTX, or filesystem availability.
+- Keep one registered actor per active channel. Query PostgreSQL after every wake-up; PubSub is only a hint.
+- Advance the durable cursor only after a clip exits successfully. Preserve stable message timestamp-and-ID ordering and channel isolation.
+- Expect at-least-once playback after crashes. Do not claim exact-once delivery.
+
+## Keep media safe and operable
+
+- Invoke FFmpeg with an executable and argument vector, never a shell command containing user text.
+- Place user text in controlled files, disable FFmpeg text expansion, bound duration, and sanitize stored errors.
+- Resolve archive paths beneath the configured root. Store relative paths only, reject traversal, write temporary files on the same mount, and atomically rename completed output.
+- Serve archive files only through authenticated admin routes with byte-range support. Never add the archive root to Phoenix static paths.
+- Hide moderated media transactionally, interrupt it if currently publishing, and retain it only for authorized audit review.
+- Keep publisher credentials and MediaMTX control/metrics endpoints private. Public readers receive no publishing authority.
+
+## Verify deterministic boundaries
+
+Use StreamData for duration bounds, safe path construction, wrapping determinism, ordered cursor reduction, newest-100 seeding, and pure media state transitions. Use examples for Oban transactions, retries, filesystem publication, admin authorization, process recovery, RTSP publication, HLS playback, and moderation interruption. Tag tests that require FFmpeg or MediaMTX.

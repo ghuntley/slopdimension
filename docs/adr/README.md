@@ -1,0 +1,14 @@
+# Architecture Decision Records
+
+Architecture Decision Records (ADRs) capture durable technical decisions for SlopDimension. Accepted ADRs remain historical records; a later decision supersedes an earlier ADR instead of rewriting it.
+
+| ADR | Status | Decision |
+| --- | --- | --- |
+| [0001](0001-use-phoenix-liveview-modular-monolith.md) | Accepted | Use a Phoenix LiveView modular monolith |
+| [0002](0002-use-pubsub-and-presence-for-realtime-chat.md) | Accepted | Use PubSub and Presence for realtime chat |
+| [0003](0003-separate-anonymous-visitors-from-admin-accounts.md) | Accepted | Separate anonymous visitors from admin accounts |
+| [0004](0004-use-postgresql-as-the-durable-system-of-record.md) | Accepted | Use PostgreSQL as the durable system of record |
+| [0005](0005-use-auditable-privacy-preserving-moderation.md) | Accepted | Use auditable, privacy-preserving moderation |
+| [0006](0006-use-property-based-testing-for-domain-invariants.md) | Accepted | Use property-based testing for domain invariants |
+| [0007](0007-use-a-shared-rtsp-server-with-channel-actors.md) | Accepted | Use a shared RTSP server with per-channel actors |
+| [0008](0008-archive-message-video-on-a-shared-filesystem.md) | Accepted | Encode asynchronously and archive on a shared filesystem |

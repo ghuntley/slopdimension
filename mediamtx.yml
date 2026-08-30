@@ -1,0 +1,36 @@
+logLevel: info
+api: true
+apiAddress: 127.0.0.1:9997
+metrics: true
+metricsAddress: 127.0.0.1:9998
+rtsp: true
+rtspAddress: :8554
+rtspTransports: [tcp]
+hls: true
+hlsAddress: :8888
+hlsVariant: lowLatency
+rtmp: false
+webrtc: false
+srt: false
+authInternalUsers:
+  - user: encoder
+    pass: development-only-change-me
+    ips: [127.0.0.1, "::1"]
+    permissions:
+      - action: publish
+        path: "~^channels/"
+  - user: any
+    pass:
+    permissions:
+      - action: read
+        path: "~^channels/"
+  - user: any
+    pass:
+    ips: [127.0.0.1, "::1"]
+    permissions:
+      - action: api
+      - action: metrics
+      - action: pprof
+paths:
+  "~^channels/.+$":
+    source: publisher

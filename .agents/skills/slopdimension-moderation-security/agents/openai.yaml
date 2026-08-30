@@ -1,0 +1,6 @@
+interface:
+  display_name: "SlopDimension Moderation"
+  short_description: "Build secure, auditable moderation flows"
+  default_prompt: "Use $slopdimension-moderation-security to implement or review this moderation and security change."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "SlopDimension Development"
+  short_description: "Build the Phoenix application and domain"
+  default_prompt: "Use $slopdimension-app-development to implement this SlopDimension feature according to its accepted ADRs."
+policy:
+  allow_implicit_invocation: true
