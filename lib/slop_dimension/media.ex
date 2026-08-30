@@ -3,7 +3,16 @@ defmodule SlopDimension.Media do
 
   alias Ecto.Multi
   alias SlopDimension.Chat.{Channel, Message}
-  alias SlopDimension.Media.{ChannelActor, ChannelStream, EncodeWorker, MessageMedia, Storage}
+
+  alias SlopDimension.Media.{
+    ChannelActor,
+    ChannelStream,
+    EncodeWorker,
+    MediaReaction,
+    MessageMedia,
+    Storage
+  }
+
   alias SlopDimension.Repo
 
   @width 1280
@@ -21,6 +30,40 @@ defmodule SlopDimension.Media do
   def encoding_version, do: @encoding_version
   def topic(channel_id), do: "media:#{channel_id}"
   def playback_topic(channel_id), do: "media_playback:#{channel_id}"
+
+  def viewer_reaction(media_id, visitor_id)
+      when is_integer(media_id) and is_binary(visitor_id) do
+    case Repo.get_by(MediaReaction, message_media_id: media_id, visitor_id: visitor_id) do
+      nil -> nil
+      reaction -> reaction.kind
+    end
+  end
+
+  def reaction_counts(media_id) when is_integer(media_id) do
+    counts =
+      MediaReaction
+      |> where([reaction], reaction.message_media_id == ^media_id)
+      |> group_by([reaction], reaction.kind)
+      |> select([reaction], {reaction.kind, count(reaction.id)})
+      |> Repo.all()
+      |> Map.new()
+
+    %{like: Map.get(counts, "like", 0), dislike: Map.get(counts, "dislike", 0)}
+  end
+
+  def record_reaction(channel_id, media_id, visitor_id, kind)
+      when is_integer(channel_id) and is_integer(media_id) and is_binary(visitor_id) and
+             visitor_id != "" and kind in ["like", "dislike"] do
+    Repo.transaction(fn ->
+      case current_reactable_media(channel_id, media_id) do
+        nil -> Repo.rollback(:not_current)
+        _media -> persist_reaction(media_id, visitor_id, kind)
+      end
+    end)
+  end
+
+  def record_reaction(_channel_id, _media_id, _visitor_id, _kind),
+    do: {:error, :invalid_reaction}
 
   def playback_snapshot(channel_id) do
     stream = ensure_stream(channel_id)
@@ -825,25 +868,92 @@ defmodule SlopDimension.Media do
 
   defp public_now_playing(stream) do
     case Message
+         |> join(:inner, [message], media in MessageMedia, on: media.message_id == message.id)
          |> where(
-           [message],
-           message.id == ^stream.current_message_id and is_nil(message.deleted_at)
+           [message, media],
+           message.id == ^stream.current_message_id and is_nil(message.deleted_at) and
+             media.state != "hidden"
          )
+         |> select([message, media], {message, media.id})
          |> Repo.one() do
       nil ->
         nil
 
-      message ->
+      {message, media_id} ->
         %{
           id: message.id,
+          media_id: media_id,
           nickname: message.nickname,
           body: message.body,
           inserted_at: message.inserted_at,
           kind: stream.current_playback_kind,
           started_at: stream.current_started_at,
-          duration_ms: stream.current_duration_ms
+          duration_ms: stream.current_duration_ms,
+          reactions: reaction_counts(media_id)
         }
     end
+  end
+
+  defp current_reactable_media(channel_id, media_id) do
+    MessageMedia
+    |> join(:inner, [media], stream in ChannelStream,
+      on:
+        stream.channel_id == media.channel_id and
+          stream.current_message_id == media.message_id
+    )
+    |> join(:inner, [media, _stream], message in assoc(media, :message))
+    |> join(:inner, [media, _stream, _message], channel in assoc(media, :channel))
+    |> where(
+      [media, _stream, message, channel],
+      media.id == ^media_id and media.channel_id == ^channel_id and media.state != "hidden" and
+        is_nil(message.deleted_at) and is_nil(channel.archived_at)
+    )
+    |> lock("FOR SHARE")
+    |> Repo.one()
+  end
+
+  defp persist_reaction(media_id, visitor_id, kind) do
+    case Repo.get_by(MediaReaction, message_media_id: media_id, visitor_id: visitor_id) do
+      nil -> insert_reaction(media_id, visitor_id, kind)
+      %{kind: ^kind} -> %{reaction: kind, delta: %{like: 0, dislike: 0}}
+      reaction -> replace_reaction(reaction, kind)
+    end
+  end
+
+  defp insert_reaction(media_id, visitor_id, kind) do
+    reaction = %MediaReaction{message_media_id: media_id, visitor_id: visitor_id}
+
+    case reaction |> MediaReaction.changeset(%{kind: kind}) |> Repo.insert() do
+      {:ok, _reaction} ->
+        %{reaction: kind, delta: reaction_delta(nil, kind)}
+
+      {:error, _changeset} ->
+        MediaReaction
+        |> Repo.get_by!(message_media_id: media_id, visitor_id: visitor_id)
+        |> replace_or_keep_reaction(kind)
+    end
+  end
+
+  defp replace_or_keep_reaction(%{kind: kind}, kind),
+    do: %{reaction: kind, delta: %{like: 0, dislike: 0}}
+
+  defp replace_or_keep_reaction(reaction, kind), do: replace_reaction(reaction, kind)
+
+  defp replace_reaction(reaction, kind) do
+    previous = reaction.kind
+    {:ok, _reaction} = reaction |> MediaReaction.changeset(%{kind: kind}) |> Repo.update()
+    %{reaction: kind, delta: reaction_delta(previous, kind)}
+  end
+
+  defp reaction_delta(previous, current) do
+    %{
+      like: delta_for("like", previous, current),
+      dislike: delta_for("dislike", previous, current)
+    }
+  end
+
+  defp delta_for(kind, previous, current) do
+    if(current == kind, do: 1, else: 0) - if previous == kind, do: 1, else: 0
   end
 
   defp public_queue_item(message, state) do

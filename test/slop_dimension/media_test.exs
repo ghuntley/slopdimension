@@ -4,7 +4,7 @@ defmodule SlopDimension.MediaTest do
 
   alias SlopDimension.{Chat, Media}
   alias SlopDimension.Media.EncodeWorker
-  alias SlopDimension.Media.MessageMedia
+  alias SlopDimension.Media.{MediaReaction, MessageMedia}
 
   test "creating a message atomically creates media and an encode job" do
     {:ok, channel} = Chat.create_channel(%{name: "Media room"})
@@ -98,8 +98,75 @@ defmodule SlopDimension.MediaTest do
 
     assert playing.now_playing.body == "first queued"
     assert playing.now_playing.kind == "live"
+    assert playing.now_playing.media_id == first_media.id
+    assert playing.now_playing.reactions == %{like: 0, dislike: 0}
     assert Enum.map(playing.queue, & &1.id) == [second.id]
     refute Map.has_key?(playing.now_playing, :visitor_id)
+  end
+
+  test "one visitor has one replaceable durable vote per media item" do
+    {:ok, channel} = Chat.create_channel(%{name: "Reaction persistence"})
+    {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Guest", body: "react"})
+    media = Media.get_by_message(message.id)
+    assert {:ok, _stream} = Media.mark_playing(channel.id, :live, media, 4_000)
+
+    assert {:ok, %{reaction: "like", delta: %{like: 1, dislike: 0}}} =
+             Media.record_reaction(channel.id, media.id, "viewer", "like")
+
+    assert {:ok, %{reaction: "like", delta: %{like: 0, dislike: 0}}} =
+             Media.record_reaction(channel.id, media.id, "viewer", "like")
+
+    assert SlopDimension.Repo.aggregate(MediaReaction, :count, :id) == 1
+    assert Media.reaction_counts(media.id) == %{like: 1, dislike: 0}
+
+    assert {:ok, %{reaction: "dislike", delta: %{like: -1, dislike: 1}}} =
+             Media.record_reaction(channel.id, media.id, "viewer", "dislike")
+
+    assert SlopDimension.Repo.aggregate(MediaReaction, :count, :id) == 1
+    assert Media.reaction_counts(media.id) == %{like: 0, dislike: 1}
+    assert Media.viewer_reaction(media.id, "viewer") == "dislike"
+  end
+
+  test "reactions reject stale, cross-channel, hidden, and invalid media" do
+    {:ok, channel} = Chat.create_channel(%{name: "Reaction boundary"})
+    {:ok, other_channel} = Chat.create_channel(%{name: "Other reaction boundary"})
+    {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Guest", body: "one"})
+
+    {:ok, stale_message} =
+      Chat.create_message(channel, "author", %{nickname: "Guest", body: "stale"})
+
+    current = Media.get_by_message(message.id)
+    stale = Media.get_by_message(stale_message.id)
+    assert {:ok, _stream} = Media.mark_playing(channel.id, :history, current, 4_000)
+
+    assert {:error, :not_current} =
+             Media.record_reaction(channel.id, stale.id, "viewer", "like")
+
+    assert {:error, :not_current} =
+             Media.record_reaction(other_channel.id, current.id, "viewer", "like")
+
+    assert {:error, :invalid_reaction} =
+             Media.record_reaction(channel.id, current.id, "viewer", "maybe")
+
+    current |> MessageMedia.changeset(%{state: "hidden"}) |> SlopDimension.Repo.update!()
+
+    assert {:error, :not_current} =
+             Media.record_reaction(channel.id, current.id, "viewer", "like")
+  end
+
+  test "reaction totals return when media is replayed historically" do
+    {:ok, channel} = Chat.create_channel(%{name: "Historical reactions"})
+    {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Guest", body: "again"})
+    media = Media.get_by_message(message.id)
+    assert {:ok, _stream} = Media.mark_playing(channel.id, :live, media, 4_000)
+    assert {:ok, _result} = Media.record_reaction(channel.id, media.id, "viewer", "like")
+    assert {:ok, _stream} = Media.clear_playback(channel.id)
+    assert {:ok, _stream} = Media.mark_playing(channel.id, :history, media, 4_000)
+
+    snapshot = Media.playback_snapshot(channel.id)
+    assert snapshot.playback_kind == "history"
+    assert snapshot.now_playing.media_id == media.id
+    assert snapshot.now_playing.reactions == %{like: 1, dislike: 0}
   end
 
   test "viewer queue excludes deleted content and other channels" do

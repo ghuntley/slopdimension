@@ -126,6 +126,180 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     assert render(second) =~ "hello dimension"
   end
 
+  test "room and home viewers share durable totals and anonymous reaction bursts", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Reaction broadcast"})
+
+    {:ok, message} =
+      Chat.create_message(channel, "author", %{nickname: "Host", body: "audience moment"})
+
+    media = SlopDimension.Media.get_by_message(message.id)
+    assert {:ok, _stream} = SlopDimension.Media.mark_playing(channel.id, :live, media, 4_000)
+
+    room_conn =
+      init_test_session(conn, %{
+        visitor_id: "room-reactor",
+        nickname: "Room Reactor",
+        ip_hash: "room-hash"
+      })
+
+    home_conn =
+      build_conn()
+      |> init_test_session(%{
+        visitor_id: "home-reactor",
+        nickname: "Home Reactor",
+        ip_hash: "home-hash"
+      })
+
+    {:ok, room, _html} = live(room_conn, ~p"/channels/#{channel.slug}")
+    {:ok, home, _html} = live(home_conn, ~p"/?#{[channel: channel.slug]}")
+
+    assert has_element?(room, "#channel-like[aria-pressed=false]", "0")
+    assert has_element?(home, "#home-like[aria-pressed=false]", "0")
+
+    render_hook(room, "react", %{
+      "media_id" => media.id,
+      "reaction" => "like",
+      "pulses" => 3
+    })
+
+    assert_push_event(room, "media_reaction_burst", %{
+      media_id: media_id,
+      reaction: "like",
+      pulses: 3
+    })
+
+    assert media_id == media.id
+
+    assert_push_event(home, "media_reaction_burst", %{
+      media_id: ^media_id,
+      reaction: "like",
+      pulses: 3
+    })
+
+    assert has_element?(room, "#channel-like[aria-pressed=true]", "1")
+    assert has_element?(home, "#home-like[aria-pressed=false]", "1")
+
+    render_hook(room, "react", %{
+      "media_id" => media.id,
+      "reaction" => "like",
+      "pulses" => 2
+    })
+
+    assert SlopDimension.Media.reaction_counts(media.id) == %{like: 1, dislike: 0}
+  end
+
+  test "reaction events from stale media and another channel are ignored", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Reaction isolation"})
+    {:ok, other} = Chat.create_channel(%{name: "Reaction isolation other"})
+    {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Host", body: "current"})
+
+    {:ok, other_message} =
+      Chat.create_message(other, "author", %{nickname: "Host", body: "other"})
+
+    media = SlopDimension.Media.get_by_message(message.id)
+    other_media = SlopDimension.Media.get_by_message(other_message.id)
+    assert {:ok, _stream} = SlopDimension.Media.mark_playing(channel.id, :live, media, 4_000)
+    assert {:ok, _stream} = SlopDimension.Media.mark_playing(other.id, :live, other_media, 4_000)
+    {:ok, room, _html} = live(conn, ~p"/channels/#{channel.slug}")
+
+    send(room.pid, {:media_reaction_burst, other.id, other_media.id, "like", 4})
+    refute_push_event(room, "media_reaction_burst", _payload, 50)
+
+    send(room.pid, {:media_reaction_burst, channel.id, other_media.id, "like", 4})
+    refute_push_event(room, "media_reaction_burst", _payload, 50)
+    assert has_element?(room, "#channel-like", "0")
+  end
+
+  test "the same anonymous identity stays synchronized across sessions", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Reaction identity sync"})
+    {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Host", body: "sync"})
+    media = SlopDimension.Media.get_by_message(message.id)
+    assert {:ok, _stream} = SlopDimension.Media.mark_playing(channel.id, :live, media, 4_000)
+
+    session = %{
+      visitor_id: "shared-reactor",
+      nickname: "Shared Reactor",
+      ip_hash: "shared-hash"
+    }
+
+    {:ok, first, _html} = live(init_test_session(conn, session), ~p"/channels/#{channel.slug}")
+
+    {:ok, second, _html} =
+      live(init_test_session(build_conn(), session), ~p"/channels/#{channel.slug}")
+
+    render_hook(first, "react", %{
+      "media_id" => media.id,
+      "reaction" => "dislike",
+      "pulses" => 1
+    })
+
+    assert has_element?(first, "#channel-dislike[aria-pressed=true]", "1")
+    assert has_element?(second, "#channel-dislike[aria-pressed=true]", "1")
+  end
+
+  test "a banned anonymous visitor cannot vote or publish bursts", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Banned reactions"})
+    {:ok, message} = Chat.create_message(channel, "author", %{nickname: "Host", body: "blocked"})
+    media = SlopDimension.Media.get_by_message(message.id)
+    assert {:ok, _stream} = SlopDimension.Media.mark_playing(channel.id, :live, media, 4_000)
+    admin = admin_fixture()
+
+    assert {:ok, _ban} =
+             SlopDimension.Moderation.ban_visitor(admin, %{
+               "visitor_id" => "banned-reactor",
+               "reason" => "Reaction abuse"
+             })
+
+    banned_conn =
+      init_test_session(conn, %{
+        visitor_id: "banned-reactor",
+        nickname: "Banned Reactor",
+        ip_hash: nil
+      })
+
+    {:ok, room, _html} = live(banned_conn, ~p"/channels/#{channel.slug}")
+
+    render_hook(room, "react", %{
+      "media_id" => media.id,
+      "reaction" => "like",
+      "pulses" => 4
+    })
+
+    refute_push_event(room, "media_reaction_burst", _payload, 50)
+    assert SlopDimension.Media.reaction_counts(media.id) == %{like: 0, dislike: 0}
+  end
+
+  test "reaction controls stay rendered while playback changes", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Stable reaction controls"})
+
+    {:ok, first_message} =
+      Chat.create_message(channel, "author", %{nickname: "Host", body: "first clip"})
+
+    {:ok, second_message} =
+      Chat.create_message(channel, "author", %{nickname: "Host", body: "second clip"})
+
+    first_media = SlopDimension.Media.get_by_message(first_message.id)
+    second_media = SlopDimension.Media.get_by_message(second_message.id)
+
+    assert {:ok, _stream} =
+             SlopDimension.Media.mark_playing(channel.id, :live, first_media, 4_000)
+
+    {:ok, room, _html} = live(conn, ~p"/channels/#{channel.slug}")
+
+    assert has_element?(room, "#channel-reaction-controls[data-media-id='#{first_media.id}']")
+    refute has_element?(room, "#channel-like[disabled]")
+
+    assert {:ok, _stream} = SlopDimension.Media.clear_playback(channel.id)
+    assert has_element?(room, "#channel-reaction-controls")
+    assert has_element?(room, "#channel-like[disabled]")
+
+    assert {:ok, _stream} =
+             SlopDimension.Media.mark_playing(channel.id, :history, second_media, 4_000)
+
+    assert has_element?(room, "#channel-reaction-controls[data-media-id='#{second_media.id}']")
+    refute has_element?(room, "#channel-like[disabled]")
+  end
+
   test "directory stays connected when a room publishes a message", %{conn: conn} do
     {:ok, channel} = Chat.create_channel(%{name: "Directory Presence"})
     {:ok, directory, _html} = live(conn, ~p"/")

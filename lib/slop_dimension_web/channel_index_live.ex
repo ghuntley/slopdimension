@@ -5,6 +5,7 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
   alias SlopDimension.Chat.Channel
   alias SlopDimension.Media
   alias SlopDimension.Moderation
+  alias SlopDimensionWeb.LiveReactions
   alias SlopDimensionWeb.Presence
 
   @impl true
@@ -28,6 +29,8 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
       |> assign(:now_playing, nil)
       |> assign(:playback_kind, "idle")
       |> assign(:viewer_count, 0)
+      |> assign(:reaction_counts, %{like: 0, dislike: 0})
+      |> assign(:viewer_reaction, nil)
       |> assign(:tuning?, is_nil(selected_channel) and channels != [])
       |> stream(:channels, channels)
 
@@ -86,6 +89,13 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
 
   def handle_event("toggle_guide", _params, socket) do
     {:noreply, assign(socket, :guide_open?, !socket.assigns.guide_open?)}
+  end
+
+  def handle_event("react", params, socket) do
+    case socket.assigns.selected_channel do
+      nil -> {:reply, %{accepted: false}, socket}
+      channel -> LiveReactions.react(socket, channel.id, socket.assigns.visitor, params)
+    end
   end
 
   def handle_event("validate", %{"channel" => attrs}, socket) do
@@ -155,7 +165,27 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
       {:noreply,
        socket
        |> assign(:now_playing, snapshot.now_playing)
-       |> assign(:playback_kind, snapshot.playback_kind)}
+       |> assign(:playback_kind, snapshot.playback_kind)
+       |> LiveReactions.hydrate(snapshot.now_playing, socket.assigns.visitor)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info(
+        {:media_reaction_delta, channel_id, media_id, delta, voter_id, reaction},
+        socket
+      ) do
+    if selected?(socket, channel_id) do
+      {:noreply, LiveReactions.apply_delta(socket, media_id, delta, voter_id, reaction)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:media_reaction_burst, channel_id, media_id, reaction, pulses}, socket) do
+    if selected?(socket, channel_id) do
+      {:noreply, LiveReactions.push_burst(socket, media_id, reaction, pulses)}
     else
       {:noreply, socket}
     end
@@ -202,6 +232,7 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
     |> assign(:playback_kind, "idle")
     |> assign(:viewer_count, 0)
     |> assign(:tuning?, false)
+    |> LiveReactions.hydrate(nil, socket.assigns.visitor)
   end
 
   defp refresh_selected(socket, channel) do
@@ -215,6 +246,7 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
     |> assign(:playback_kind, playback.playback_kind)
     |> assign(:viewer_count, participant_count(channel))
     |> assign(:tuning?, false)
+    |> LiveReactions.hydrate(playback.now_playing, socket.assigns.visitor)
   end
 
   defp join_channel(socket, nil), do: socket
@@ -298,7 +330,10 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
           >
             <div class="relative w-full max-w-6xl rounded-[2.5rem] border-[5px] border-black bg-[#cab6a2] p-3 shadow-[10px_12px_0_#000,0_24px_70px_rgba(0,0,0,.5)] sm:p-5 lg:rounded-[3.5rem] lg:border-[7px] lg:p-7">
               <div class="absolute left-10 top-1 h-2 w-24 rounded-full bg-white/30"></div>
-              <div class="relative aspect-video overflow-hidden rounded-[1.7rem] border-4 border-black bg-black shadow-[inset_0_0_45px_rgba(0,0,0,.9)] lg:rounded-[2.4rem] lg:border-[6px]">
+              <div
+                id="home-tv-screen"
+                class="relative aspect-video overflow-hidden rounded-[1.7rem] border-4 border-black bg-black shadow-[inset_0_0_45px_rgba(0,0,0,.9)] lg:rounded-[2.4rem] lg:border-[6px]"
+              >
                 <%= if @selected_channel && @media_enabled && !@tuning? do %>
                   <iframe
                     id={"home-tv-player-#{@selected_channel.id}"}
@@ -306,6 +341,7 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
                     data-play-control="#tv-play-toggle"
                     data-mute-control="#tv-mute-toggle"
                     data-fullscreen-control="#tv-fullscreen-toggle"
+                    data-fullscreen-target="#home-tv-screen"
                     src={@hls_path}
                     title={"Live television channel #{@selected_channel.name}"}
                     class="absolute inset-0 size-full border-0 bg-black"
@@ -333,6 +369,15 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
                 <div class="tv-scanlines pointer-events-none absolute inset-0 z-10"></div>
                 <div class="pointer-events-none absolute inset-0 z-10 rounded-[inherit] shadow-[inset_0_0_80px_rgba(0,0,0,.65)]">
                 </div>
+
+                <.media_reactions
+                  id="home"
+                  available={!is_nil(@selected_channel)}
+                  now_playing={@now_playing}
+                  counts={@reaction_counts}
+                  viewer_reaction={@viewer_reaction}
+                  controls_class="bottom-20 left-1/2 -translate-x-1/2 sm:bottom-24"
+                />
 
                 <div
                   :if={@selected_channel}

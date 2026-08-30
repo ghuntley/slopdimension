@@ -426,6 +426,76 @@ defmodule SlopDimensionWeb.CoreComponents do
   end
 
   @doc """
+  Renders persistent vote totals and press-and-hold audience reaction controls.
+  """
+  attr :id, :string, required: true
+  attr :now_playing, :map, default: nil
+  attr :available, :boolean, default: true
+  attr :counts, :map, required: true
+  attr :viewer_reaction, :string, default: nil
+  attr :controls_class, :any, default: nil
+
+  def media_reactions(assigns) do
+    ~H"""
+    <div :if={@available} id={"#{@id}-reaction-stage"} class="contents">
+      <div
+        id={"#{@id}-reaction-confetti"}
+        phx-hook="ReactionConfetti"
+        phx-update="ignore"
+        data-current-media-id={@now_playing && @now_playing.media_id}
+        data-burst-total="0"
+        class="reaction-confetti pointer-events-none absolute inset-0 z-30 overflow-hidden"
+        aria-hidden="true"
+      >
+      </div>
+
+      <div
+        id={"#{@id}-reaction-controls"}
+        phx-hook="ReactionPress"
+        data-media-id={@now_playing && @now_playing.media_id}
+        class={[
+          "media-reaction-controls pointer-events-auto absolute z-40 flex items-center gap-2 rounded-full border-2 border-black bg-[#ead9eb]/90 p-1.5 text-[#17131d] shadow-[4px_4px_0_#000] backdrop-blur-md",
+          @controls_class
+        ]}
+      >
+        <button
+          id={"#{@id}-like"}
+          type="button"
+          data-reaction-kind="like"
+          disabled={is_nil(@now_playing)}
+          aria-label={"Like this video, #{@counts.like} likes"}
+          aria-pressed={to_string(@viewer_reaction == "like")}
+          class="group flex h-10 items-center gap-1.5 rounded-full border-2 border-black bg-[#f3c5d7] px-3 font-black shadow-[2px_2px_0_#000] transition hover:-translate-y-0.5 active:translate-y-0 active:shadow-none aria-pressed:bg-[#ff7fb2] disabled:cursor-wait disabled:opacity-45"
+        >
+          <.icon name="hero-heart-solid" class="size-5 transition group-active:scale-125" />
+          <span id={"#{@id}-like-count"} class="min-w-3 text-sm tabular-nums">{@counts.like}</span>
+        </button>
+
+        <span class="hidden px-1 text-center text-[8px] font-black uppercase leading-tight tracking-wider opacity-45 sm:block">
+          Hold<br />to react
+        </span>
+
+        <button
+          id={"#{@id}-dislike"}
+          type="button"
+          data-reaction-kind="dislike"
+          disabled={is_nil(@now_playing)}
+          aria-label={"Dislike this video, #{@counts.dislike} dislikes"}
+          aria-pressed={to_string(@viewer_reaction == "dislike")}
+          class="group flex h-10 items-center gap-1.5 rounded-full border-2 border-black bg-[#c9d8f3] px-3 font-black shadow-[2px_2px_0_#000] transition hover:-translate-y-0.5 active:translate-y-0 active:shadow-none aria-pressed:bg-[#779ee8] disabled:cursor-wait disabled:opacity-45"
+        >
+          <.icon
+            name="hero-hand-thumb-down-solid"
+            class="size-5 transition group-active:rotate-[-12deg]"
+          />
+          <span id={"#{@id}-dislike-count"} class="min-w-3 text-sm tabular-nums">{@counts.dislike}</span>
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  @doc """
   Renders a [Heroicon](https://heroicons.com).
 
   Heroicons come in three styles – outline, solid, and mini.

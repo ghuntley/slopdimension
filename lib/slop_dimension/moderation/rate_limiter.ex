@@ -3,6 +3,7 @@ defmodule SlopDimension.Moderation.RateLimiter do
 
   @message_limit {6, 10}
   @channel_limit {3, 3600}
+  @reaction_limit {8, 1}
   @max_rejections 100
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -50,4 +51,5 @@ defmodule SlopDimension.Moderation.RateLimiter do
 
   defp limits(:message), do: @message_limit
   defp limits(:channel), do: @channel_limit
+  defp limits(:reaction), do: @reaction_limit
 end

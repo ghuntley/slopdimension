@@ -4,6 +4,7 @@ defmodule SlopDimensionWeb.ChannelLive do
   alias SlopDimension.Chat
   alias SlopDimension.Media
   alias SlopDimension.Moderation
+  alias SlopDimensionWeb.LiveReactions
   alias SlopDimensionWeb.Presence
 
   @impl true
@@ -52,6 +53,7 @@ defmodule SlopDimensionWeb.ChannelLive do
         :hls_path,
         Media.hls_path(channel) |> String.replace_suffix("/index.m3u8", "/")
       )
+      |> LiveReactions.hydrate(playback.now_playing, visitor)
       |> stream_configure(:queue, dom_id: fn item -> "queue-#{item.id}" end)
       |> stream_configure(:channel_guide, dom_id: fn item -> "channel-guide-#{item.id}" end)
       |> stream(:messages, messages)
@@ -61,6 +63,16 @@ defmodule SlopDimensionWeb.ChannelLive do
     socket =
       if connected?(socket) do
         Phoenix.PubSub.subscribe(SlopDimension.PubSub, Media.playback_topic(channel.id))
+
+        latest_playback = Media.playback_snapshot(channel.id)
+
+        socket =
+          socket
+          |> assign(:now_playing, latest_playback.now_playing)
+          |> assign(:playback_kind, latest_playback.playback_kind)
+          |> assign(:queue_count, latest_playback.queue_count)
+          |> stream(:queue, latest_playback.queue, reset: true)
+          |> LiveReactions.hydrate(latest_playback.now_playing, visitor)
 
         if is_nil(ban) do
           topic = Chat.room_topic(channel)
@@ -139,6 +151,10 @@ defmodule SlopDimensionWeb.ChannelLive do
     {:noreply, assign(socket, :drawer_open?, !socket.assigns.drawer_open?)}
   end
 
+  def handle_event("react", params, socket) do
+    LiveReactions.react(socket, socket.assigns.channel.id, socket.assigns.visitor, params)
+  end
+
   @impl true
   def handle_info({:message_created, message}, socket),
     do: {:noreply, stream_insert(socket, :messages, message)}
@@ -151,14 +167,39 @@ defmodule SlopDimensionWeb.ChannelLive do
 
   def handle_info({:banned, ban}, socket), do: {:noreply, assign(socket, :ban, ban)}
 
+  def handle_info(
+        {:media_reaction_delta, channel_id, media_id, delta, voter_id, reaction},
+        socket
+      )
+      when channel_id == socket.assigns.channel.id do
+    {:noreply, LiveReactions.apply_delta(socket, media_id, delta, voter_id, reaction)}
+  end
+
+  def handle_info(
+        {:media_reaction_delta, _channel_id, _media_id, _delta, _voter_id, _reaction},
+        socket
+      ),
+      do: {:noreply, socket}
+
+  def handle_info({:media_reaction_burst, channel_id, media_id, reaction, pulses}, socket)
+      when channel_id == socket.assigns.channel.id do
+    {:noreply, LiveReactions.push_burst(socket, media_id, reaction, pulses)}
+  end
+
+  def handle_info({:media_reaction_burst, _channel_id, _media_id, _reaction, _pulses}, socket),
+    do: {:noreply, socket}
+
   def handle_info({:playback_snapshot, channel_id, snapshot}, socket)
       when channel_id == socket.assigns.channel.id do
-    {:noreply,
-     socket
-     |> assign(:now_playing, snapshot.now_playing)
-     |> assign(:playback_kind, snapshot.playback_kind)
-     |> assign(:queue_count, snapshot.queue_count)
-     |> stream(:queue, snapshot.queue, reset: true)}
+    socket =
+      socket
+      |> assign(:now_playing, snapshot.now_playing)
+      |> assign(:playback_kind, snapshot.playback_kind)
+      |> assign(:queue_count, snapshot.queue_count)
+      |> stream(:queue, snapshot.queue, reset: true)
+      |> LiveReactions.hydrate(snapshot.now_playing, socket.assigns.visitor)
+
+    {:noreply, socket}
   end
 
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, socket) do
@@ -187,6 +228,7 @@ defmodule SlopDimensionWeb.ChannelLive do
             phx-hook="BroadcastPlayer"
             phx-update="ignore"
             data-fullscreen-control="#player-fullscreen-toggle"
+            data-fullscreen-target="#channel-media"
             src={@hls_path <> "?controls=false&muted=true&autoplay=true&playsinline=true&disablepictureinpicture=true"}
             title={"Continuous live video feed for #{@channel.name}"}
             class="channel-stage-player absolute left-1/2 top-1/2 max-w-none -translate-x-1/2 -translate-y-1/2 border-0 bg-black"
@@ -199,6 +241,13 @@ defmodule SlopDimensionWeb.ChannelLive do
             class="absolute inset-0 bg-[radial-gradient(circle_at_40%_35%,#513b6d_0%,#201827_40%,#0c0a0f_100%)]"
           >
           </div>
+          <.media_reactions
+            id="channel"
+            now_playing={@now_playing}
+            counts={@reaction_counts}
+            viewer_reaction={@viewer_reaction}
+            controls_class="bottom-[calc(52dvh+1rem)] left-1/2 -translate-x-1/2 lg:bottom-5 lg:left-[calc(50%-12rem)]"
+          />
         </div>
 
         <div class="pointer-events-none absolute inset-0 bg-black/30"></div>

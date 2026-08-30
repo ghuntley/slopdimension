@@ -90,4 +90,16 @@ defmodule SlopDimension.ModerationPropertyTest do
     assert {:error, :rate_limited} = Moderation.RateLimiter.allow?(visitor, :message, now)
     assert :ok = Moderation.RateLimiter.allow?(visitor, :message, now + 11)
   end
+
+  test "reaction limiter allows a held interaction but bounds event batches" do
+    visitor = "reaction-rate-#{System.unique_integer([:positive])}"
+    now = System.system_time(:second)
+
+    for _index <- 1..8 do
+      assert Moderation.RateLimiter.allow?(visitor, :reaction, now) == :ok
+    end
+
+    assert {:error, :rate_limited} = Moderation.RateLimiter.allow?(visitor, :reaction, now)
+    assert :ok = Moderation.RateLimiter.allow?(visitor, :reaction, now + 2)
+  end
 end

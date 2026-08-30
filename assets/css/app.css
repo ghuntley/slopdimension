@@ -121,6 +121,91 @@
   transition: opacity 500ms ease, visibility 0s 500ms;
 }
 
+.reaction-particle {
+  --reaction-x: 50%;
+  --reaction-drift: 0px;
+  --reaction-rotation: 0deg;
+  --reaction-scale: 1;
+  --reaction-delay: 0ms;
+  position: absolute;
+  left: var(--reaction-x);
+  bottom: -3rem;
+  z-index: 1;
+  color: #ff5f9f;
+  font-family: ui-rounded, system-ui, sans-serif;
+  font-size: clamp(1.75rem, 4vw, 4rem);
+  font-weight: 900;
+  line-height: 1;
+  opacity: 0;
+  filter: drop-shadow(2px 3px 0 #000);
+  animation: reaction-float 1.65s cubic-bezier(.16, .76, .34, 1) var(--reaction-delay) forwards;
+}
+
+.reaction-particle-dislike {
+  color: #8eb1ff;
+  filter: drop-shadow(2px 3px 0 #000) drop-shadow(0 0 10px rgba(106, 147, 255, .75));
+}
+
+.reaction-particle-reduced {
+  bottom: 48%;
+  animation: reaction-pulse 650ms ease-out forwards;
+}
+
+@keyframes reaction-float {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 0) rotate(0deg) scale(.35);
+  }
+
+  14% {
+    opacity: 1;
+  }
+
+  72% {
+    opacity: .95;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--reaction-drift)), -78vh) rotate(var(--reaction-rotation)) scale(var(--reaction-scale));
+  }
+}
+
+@keyframes reaction-pulse {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(.65);
+  }
+
+  35% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.15);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+#channel-media:fullscreen,
+#home-tv-screen:fullscreen {
+  background: #000;
+}
+
+#channel-media:fullscreen .media-reaction-controls,
+#home-tv-screen:fullscreen .media-reaction-controls {
+  left: 50%;
+  bottom: 1.5rem;
+  transform: translateX(-50%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reaction-particle {
+    animation-duration: 650ms;
+  }
+}
+
 .remote-button {
   display: flex;
   min-height: 2.75rem;

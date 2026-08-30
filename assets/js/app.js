@@ -82,6 +82,7 @@ const ChannelIntro = {
 const BroadcastPlayer = {
   mounted() {
     this.video = null
+    this.fullscreenTarget = document.querySelector(this.el.dataset.fullscreenTarget) || this.el
 
     this.syncControls = () => {
       const playButton = document.querySelector(this.el.dataset.playControl || "#player-toggle")
@@ -89,7 +90,7 @@ const BroadcastPlayer = {
       const fullscreenButton = document.querySelector(this.el.dataset.fullscreenControl || "#player-fullscreen-toggle")
 
       if (fullscreenButton) {
-        const fullscreen = document.fullscreenElement === this.el
+        const fullscreen = document.fullscreenElement === this.fullscreenTarget
         fullscreenButton.dataset.fullscreen = fullscreen ? "true" : "false"
         fullscreenButton.setAttribute("aria-label", fullscreen ? "Exit fullscreen" : "Enter fullscreen")
       }
@@ -138,8 +139,8 @@ const BroadcastPlayer = {
     this.toggleFullscreen = () => {
       if (document.fullscreenElement) {
         document.exitFullscreen?.()
-      } else if (this.el.requestFullscreen) {
-        this.el.requestFullscreen()
+      } else if (this.fullscreenTarget.requestFullscreen) {
+        this.fullscreenTarget.requestFullscreen()
       } else {
         const video = this.el.contentDocument?.querySelector("#video")
         video?.webkitEnterFullscreen?.()
@@ -161,6 +162,120 @@ const BroadcastPlayer = {
       this.video.removeEventListener("volumechange", this.syncControls)
     }
     document.removeEventListener("fullscreenchange", this.syncControls)
+  }
+}
+
+const ReactionPress = {
+  mounted() {
+    this.holdDelay = null
+    this.holdInterval = null
+    this.activeButton = null
+    this.mediaId = this.el.dataset.mediaId
+
+    this.sendReaction = (button, pulses) => {
+      const mediaId = this.el.dataset.mediaId
+      const reaction = button?.dataset.reactionKind
+      if (!mediaId || !reaction) return
+
+      this.pushEvent("react", {
+        media_id: mediaId,
+        reaction,
+        pulses,
+      })
+    }
+
+    this.stopHolding = () => {
+      window.clearTimeout(this.holdDelay)
+      window.clearInterval(this.holdInterval)
+      this.holdDelay = null
+      this.holdInterval = null
+      this.activeButton = null
+    }
+
+    this.onPointerDown = event => {
+      if (event.button !== 0) return
+      const button = event.target.closest("[data-reaction-kind]")
+      if (!button || !this.el.contains(button)) return
+
+      event.preventDefault()
+      this.stopHolding()
+      this.activeButton = button
+      button.setPointerCapture?.(event.pointerId)
+      this.sendReaction(button, 1)
+
+      this.holdDelay = window.setTimeout(() => {
+        this.sendReaction(button, 2)
+        this.holdInterval = window.setInterval(() => this.sendReaction(button, 2), 250)
+      }, 300)
+    }
+
+    this.onClick = event => {
+      const button = event.target.closest("[data-reaction-kind]")
+      if (!button || !this.el.contains(button)) return
+      if (event.detail === 0) this.sendReaction(button, 1)
+    }
+
+    this.el.addEventListener("pointerdown", this.onPointerDown)
+    this.el.addEventListener("click", this.onClick)
+    window.addEventListener("pointerup", this.stopHolding)
+    window.addEventListener("pointercancel", this.stopHolding)
+  },
+
+  updated() {
+    const mediaId = this.el.dataset.mediaId
+    if (mediaId !== this.mediaId) {
+      this.stopHolding()
+      const confettiId = this.el.id.replace(/-reaction-controls$/, "-reaction-confetti")
+      const confetti = document.getElementById(confettiId)
+      confetti?.replaceChildren()
+      if (confetti) confetti.dataset.burstTotal = "0"
+    }
+    this.mediaId = mediaId
+  },
+
+  destroyed() {
+    this.stopHolding()
+    this.el.removeEventListener("pointerdown", this.onPointerDown)
+    this.el.removeEventListener("click", this.onClick)
+    window.removeEventListener("pointerup", this.stopHolding)
+    window.removeEventListener("pointercancel", this.stopHolding)
+  }
+}
+
+const ReactionConfetti = {
+  mounted() {
+    this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)")
+    this.el.dataset.burstTotal = "0"
+
+    this.handleEvent("media_reaction_burst", payload => {
+      const controlsId = this.el.id.replace(/-reaction-confetti$/, "-reaction-controls")
+      const currentMediaId = document.getElementById(controlsId)?.dataset.mediaId
+      if (!currentMediaId || String(payload.media_id) !== currentMediaId) return
+
+      const requested = Math.max(1, Math.min(Number(payload.pulses) || 1, 4))
+      const count = this.reducedMotion.matches ? 1 : requested
+      this.el.dataset.burstTotal = String(Number(this.el.dataset.burstTotal) + requested)
+
+      for (let index = 0; index < count; index += 1) this.spawn(payload.reaction)
+    })
+  },
+
+  spawn(reaction) {
+    while (this.el.childElementCount >= 80) this.el.firstElementChild?.remove()
+
+    const particle = document.createElement("span")
+    particle.className = `reaction-particle reaction-particle-${reaction}`
+    if (this.reducedMotion.matches) particle.classList.add("reaction-particle-reduced")
+    particle.textContent = reaction === "like" ? "♥" : "▼"
+    particle.style.setProperty("--reaction-x", `${8 + Math.random() * 84}%`)
+    particle.style.setProperty("--reaction-drift", `${-90 + Math.random() * 180}px`)
+    particle.style.setProperty("--reaction-rotation", `${-35 + Math.random() * 70}deg`)
+    particle.style.setProperty("--reaction-scale", `${0.75 + Math.random() * 0.85}`)
+    particle.style.setProperty("--reaction-delay", `${Math.random() * 90}ms`)
+    this.el.appendChild(particle)
+
+    particle.addEventListener("animationend", () => particle.remove(), {once: true})
+    window.setTimeout(() => particle.remove(), 2200)
   }
 }
 
@@ -189,7 +304,15 @@ const TVTuner = {
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, BroadcastPlayer, ChannelIntro, ChatScroll, TVTuner},
+  hooks: {
+    ...colocatedHooks,
+    BroadcastPlayer,
+    ChannelIntro,
+    ChatScroll,
+    ReactionConfetti,
+    ReactionPress,
+    TVTuner,
+  },
 })
 
 // Show progress bar on live navigation and form submits

@@ -20,7 +20,7 @@ Plan schema:
   ]}
 
 Optional plan keys: viewport, storageState, artifactDir, allowConsoleErrors,
-headless, timeout, and waitUntil. Supported actions: goto, click, hover, fill, press,
+headless, timeout, and waitUntil. Supported actions: goto, click, hold, hover, fill, press,
 check, uncheck, select, waitFor, expectVisible, expectHidden, expectText,
 expectValue, expectURL, expectAttribute, expectCount, wait, capture,
 expectExpression, captureNavigationCount, expectNavigationCount, screenshot.
@@ -69,6 +69,13 @@ async function runStep(page, step, artifactDir, captures, navigationCounts) {
   switch (step.action) {
     case "goto": await page.goto(step.url, {waitUntil: step.waitUntil ?? "domcontentloaded", timeout}); break
     case "click": await locator.click({timeout}); break
+    case "hold": {
+      await locator.hover({timeout})
+      await page.mouse.down()
+      await page.waitForTimeout(step.ms ?? 750)
+      await page.mouse.up()
+      break
+    }
     case "hover": await locator.hover({timeout}); break
     case "fill": await locator.fill(step.value ?? "", {timeout}); break
     case "press": await locator.press(step.key, {timeout}); break
@@ -143,7 +150,11 @@ const plan = JSON.parse(await fs.readFile(path.resolve(process.argv[2]), "utf8")
 const artifactDir = path.resolve(plan.artifactDir ?? "/tmp/playwright-validation")
 await fs.mkdir(artifactDir, {recursive: true})
 const browser = await chromium.launch({headless: plan.headless ?? true})
-const context = await browser.newContext({viewport: plan.viewport ?? {width: 1280, height: 900}, storageState: plan.storageState})
+const context = await browser.newContext({
+  viewport: plan.viewport ?? {width: 1280, height: 900},
+  storageState: plan.storageState,
+  reducedMotion: plan.reducedMotion,
+})
 await context.tracing.start({screenshots: true, snapshots: true, sources: true})
 const page = await context.newPage()
 const errors = []
