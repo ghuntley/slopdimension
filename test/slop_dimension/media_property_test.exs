@@ -3,7 +3,35 @@ defmodule SlopDimension.MediaPropertyTest do
   use ExUnitProperties
 
   alias SlopDimension.{Chat, Media, Repo}
-  alias SlopDimension.Media.{MessageMedia, Storage}
+  alias SlopDimension.Media.{MessageMedia, Storage, Storyboard}
+
+  property "Reactor storyboard schedules and seeds stay deterministic and bounded" do
+    check all(message_id <- positive_integer(), kind <- member_of([:chat, :feed])) do
+      prompts = Enum.map(Storyboard.schedule(kind), &"Family-safe cinematic prompt #{&1}")
+      captions = Enum.map(Storyboard.schedule(kind), &"FERAL FRUIT BEAT #{&1}")
+
+      narration =
+        if kind == :chat,
+          do: "Bro summoned banana sharks and the chat is completely cooked today",
+          else:
+            "Breaking: tactical pineapple crocodiles entered the timeline, and this developing headline is now aggressively overcooked for everyone watching."
+
+      assert {:ok, storyboard} =
+               Storyboard.validate(
+                 %{"prompts" => prompts, "captions" => captions, "narration" => narration},
+                 kind,
+                 message_id
+               )
+
+      assert storyboard["seed"] == Storyboard.seed(message_id)
+      assert storyboard["target_chunks"] == 7
+      assert Storyboard.duration_ms(kind) == 8_000
+      assert Enum.map(storyboard["beats"], & &1["at_chunk"]) == Storyboard.schedule(kind)
+      assert Enum.all?(storyboard["beats"], &(String.length(&1["prompt"]) <= 900))
+      assert Enum.all?(storyboard["beats"], &(String.length(&1["caption"]) <= 36))
+      assert storyboard["narration"] == narration
+    end
+  end
 
   property "card duration is deterministic and bounded" do
     check all(body <- string(:printable, max_length: 800)) do

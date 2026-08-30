@@ -7,10 +7,12 @@
   # https://devenv.sh/packages/
   packages = [
     pkgs.ffmpeg
+    pkgs.espeak-ng
     pkgs.inotify-tools
     pkgs.mediamtx
     pkgs.git
     pkgs.nodejs
+    pkgs.uv
     pkgs.playwright-test
     pkgs.playwright-driver
   ];
@@ -21,6 +23,7 @@
   # https://devenv.sh/languages/
   languages.rust.enable = true;
   languages.elixir.enable = true;
+  languages.python.enable = true;
 
   # https://devenv.sh/processes/
   # processes.dev.exec = "${lib.getExe pkgs.watchexec} -n -- ls -la";
@@ -39,6 +42,7 @@
     export MEDIA_ENABLED=true
     export MEDIA_ENCODER_ENABLED=true
     export MEDIA_COORDINATOR_ENABLED=true
+    uv sync --frozen
     devenv up -d
     mix ecto.migrate
     exec mix phx.server "$@"

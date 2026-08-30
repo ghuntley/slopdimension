@@ -331,6 +331,11 @@ defmodule SlopDimensionWeb.ChannelLive do
               <span>{if @now_playing, do: "Playing #{@playback_kind}", else: "Live channel"}</span>
             </div>
             <%= if @now_playing do %>
+              <span
+                :if={@now_playing.render_kind == "ai_visualization"}
+                id="ai-visualization-badge"
+                class="mt-2 inline-flex rounded-full bg-fuchsia-700 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-white"
+              >AI-generated visualization</span>
               <p class="mt-1 line-clamp-2 text-sm font-bold leading-snug sm:text-base">
                 “{@now_playing.body}”
               </p>

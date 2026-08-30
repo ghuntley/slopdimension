@@ -3,7 +3,7 @@ defmodule SlopDimension.ModerationWorkflowTest do
   use Oban.Testing, repo: SlopDimension.Repo
 
   alias SlopDimension.{Chat, Media, Moderation}
-  alias SlopDimension.Media.{EncodeWorker, MessageMedia}
+  alias SlopDimension.Media.{BackfillWorker, EncodeWorker, MessageMedia}
 
   test "admins can edit and archive channels with audit records" do
     admin = SlopDimensionWeb.ConnCase.admin_fixture()
@@ -28,6 +28,34 @@ defmodule SlopDimension.ModerationWorkflowTest do
              "channel.archived",
              "channel.updated"
            ]
+  end
+
+  test "admin channel prompt updates are revisioned, audited, and enqueue gradual backfill" do
+    admin = SlopDimensionWeb.ConnCase.admin_fixture()
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Prompt operations"})
+
+    assert {:ok, updated} =
+             Moderation.update_channel(
+               admin,
+               channel,
+               %{video_prompt: "Clockwork mango wolves in a violet arcade"},
+               "Give this channel a distinct vibe"
+             )
+
+    assert updated.video_prompt_revision == channel.video_prompt_revision + 1
+    assert updated.video_prompt == "Clockwork mango wolves in a violet arcade"
+
+    assert_enqueued(
+      worker: BackfillWorker,
+      args: %{
+        channel_id: channel.id,
+        video_prompt_revision: updated.video_prompt_revision,
+        after_id: 0
+      }
+    )
+
+    assert [%{action: "channel.updated", metadata: %{"video_prompt_changed" => true}}] =
+             Moderation.list_audit_events()
   end
 
   test "temporary bans can become permanent and be filtered in audit" do
@@ -78,5 +106,36 @@ defmodule SlopDimension.ModerationWorkflowTest do
     assert pending.state == "pending"
     assert_enqueued(worker: EncodeWorker, args: %{message_id: message.id})
     assert [%{action: "media.retried"}] = Moderation.list_audit_events()
+  end
+
+  test "media regeneration clears the storyboard, queues a forced render, and is audited" do
+    admin = SlopDimensionWeb.ConnCase.admin_fixture()
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Regenerate media"})
+
+    {:ok, message} =
+      Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "regenerate"})
+
+    ready =
+      Media.get_by_message(message.id)
+      |> MessageMedia.changeset(%{
+        state: "ready",
+        storyboard: %{"narration" => "old prompt"},
+        storyboard_version: 3,
+        storyboard_model: "old:model"
+      })
+      |> SlopDimension.Repo.update!()
+
+    assert {:ok, regenerated} = Moderation.regenerate_media(admin, ready)
+    assert regenerated.state == "ready"
+    assert is_nil(regenerated.storyboard)
+    assert is_nil(regenerated.storyboard_version)
+    assert is_nil(regenerated.storyboard_model)
+
+    assert_enqueued(
+      worker: EncodeWorker,
+      args: %{message_id: message.id, regenerate: true}
+    )
+
+    assert [%{action: "media.regenerated"}] = Moderation.list_audit_events()
   end
 end

@@ -25,6 +25,34 @@ defmodule SlopDimension.ChatPropertyTest do
     end
   end
 
+  property "derived video prompts are bounded and channel-specific" do
+    check all(
+            name <- string(:alphanumeric, min_length: 1, max_length: 50),
+            topic <- string(:alphanumeric, max_length: 160)
+          ) do
+      slug = Channel.slugify(name)
+      prompt = Channel.default_video_prompt(name, slug, topic)
+
+      assert String.length(prompt) <= 2_000
+      assert prompt =~ slug
+      assert prompt == Channel.default_video_prompt(name, slug, topic)
+    end
+  end
+
+  test "video prompt revisions change only when normalized creative direction changes" do
+    {:ok, channel} =
+      Chat.create_channel(user_scope(), %{name: "Prompt revision", video_prompt: "Neon otters"})
+
+    unchanged = Channel.changeset(channel, %{video_prompt: "  Neon otters  "})
+    assert get_field(unchanged, :video_prompt_revision) == 1
+
+    changed = Channel.changeset(channel, %{video_prompt: "Clockwork mango wolves"})
+    assert get_field(changed, :video_prompt_revision) == 2
+
+    refute Channel.changeset(channel, %{video_prompt: String.duplicate("x", 2_001)}).valid?
+    refute Channel.changeset(channel, %{video_prompt: "   "}).valid?
+  end
+
   test "public television order wraps and excludes archived channels" do
     {:ok, alpha} = Chat.create_channel(user_scope(), %{name: "Alpha tuner"})
     {:ok, beta} = Chat.create_channel(user_scope(), %{name: "Beta tuner"})

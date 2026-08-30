@@ -398,6 +398,13 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
                   <p class="text-[10px] font-black uppercase tracking-[0.3em] text-[#edc8ef]">
                     {if @now_playing, do: "Now playing #{@playback_kind}", else: "Live now"}
                   </p>
+                  <p
+                    :if={@now_playing && @now_playing.render_kind == "ai_visualization"}
+                    id="home-ai-visualization-badge"
+                    class="mt-1 text-[9px] font-black uppercase tracking-[0.2em] text-cyan-200"
+                  >
+                    AI-generated visualization
+                  </p>
                   <h1 class="mt-1 truncate font-serif text-2xl font-black italic drop-shadow-[0_2px_0_#000] sm:text-4xl">
                     {@selected_channel.name}
                   </h1>

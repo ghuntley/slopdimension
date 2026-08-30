@@ -17,6 +17,8 @@ defmodule SlopDimension.Feeds do
       format: :rss,
       content_mode: :article_html,
       publisher_name: "ABC News",
+      video_prompt:
+        "Chaotic breaking-news fruit newsroom with crocodile anchors, kiwi correspondents, emergency-broadcast energy, glossy red and blue studio lighting, and frantic live-report camera moves. Preserve every reported fact and never imitate photorealistic footage.",
       feed_hosts: ["www.abc.net.au"],
       article_hosts: ["www.abc.net.au"],
       item_prefixes: ["https://www.abc.net.au/news/"],
@@ -30,6 +32,8 @@ defmodule SlopDimension.Feeds do
       format: :atom,
       content_mode: :embedded,
       publisher_name: "Am I the Asshole",
+      video_prompt:
+        "Surreal animal courtroom and reality-show dilemma: a capybara jury, banana judge, espresso witness stand, exaggerated reaction shots, split-screen social drama, and hot-pink purple chaos. Keep every person fictional and never shame the subjects.",
       feed_hosts: ["www.reddit.com"],
       article_hosts: [],
       item_prefixes: ["https://www.reddit.com/r/AmItheAsshole/"],
@@ -44,6 +48,8 @@ defmodule SlopDimension.Feeds do
       format: :rss,
       content_mode: :embedded,
       publisher_name: "FOX Sports",
+      video_prompt:
+        "Hypercharged toy sports arena with animal athletes, fruit equipment, sneaker mascots, scoreboard eruptions, broadcast replay angles, stadium lasers, and triumphant slow motion. Preserve real teams, athletes, scores, and outcomes.",
       feed_hosts: ["api.foxsports.com"],
       article_hosts: [],
       item_prefixes: ["https://www.foxsports.com/stories/"],
@@ -195,6 +201,7 @@ defmodule SlopDimension.Feeds do
           name: config.name,
           slug: config.key,
           topic: config.topic,
+          video_prompt: config.video_prompt,
           system_key: config.key,
           posting_mode: "feed_only"
         })

@@ -33,6 +33,12 @@ config :slop_dimension,
   media_rtsp_public_base_url: "rtsp://localhost:8554/channels",
   media_hls_base_path: "/media/hls/channels",
   media_font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+  media_speech_executable: "espeak-ng",
+  reactor_model: "reactor/longlive-v2",
+  reactor_python_executable: Path.expand("../.venv/bin/python", __DIR__),
+  reactor_renderer_script: Path.expand("../priv/reactor/render_storyboard.py", __DIR__),
+  reactor_render_timeout_ms: 300_000,
+  storyboard_timeout_ms: 30_000,
   moderation_queue_key: :crypto.hash(:sha256, "development-moderation-queue-key"),
   inference_credential_key: :crypto.hash(:sha256, "development-inference-credential-key"),
   user_notifier: SlopDimension.Accounts.ResendNotifier
@@ -45,7 +51,9 @@ config :slop_dimension, SlopDimension.Accounts.ResendNotifier,
 config :slop_dimension, SlopDimension.Jido,
   agent_pools: [
     {:content_moderators, SlopDimension.Moderation.ClassifierAgent,
-     size: 4, max_overflow: 4, strategy: :fifo, worker_opts: [debug: false]}
+     size: 4, max_overflow: 4, strategy: :fifo, worker_opts: [debug: false]},
+    {:video_storyboarders, SlopDimension.Media.StoryboardAgent,
+     size: 1, max_overflow: 0, strategy: :fifo, worker_opts: [debug: false]}
   ]
 
 config :slop_dimension, Oban,

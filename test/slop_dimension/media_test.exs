@@ -49,6 +49,62 @@ defmodule SlopDimension.MediaTest do
     )
   end
 
+  test "channel backfill queues prompt-stale visible media and excludes hidden media" do
+    {:ok, channel} =
+      Chat.create_channel(user_scope(), %{name: "Prompt backfill", video_prompt: "Neon pears"})
+
+    {:ok, visible_message} =
+      Chat.create_message(channel, "visible", %{nickname: "Guest", body: "visible"})
+
+    {:ok, hidden_message} =
+      Chat.create_message(channel, "hidden", %{nickname: "Guest", body: "hidden"})
+
+    Media.get_by_message(visible_message.id)
+    |> MessageMedia.changeset(%{state: "ready", video_prompt_revision: 0})
+    |> SlopDimension.Repo.update!()
+
+    Media.get_by_message(hidden_message.id)
+    |> MessageMedia.changeset(%{state: "hidden", video_prompt_revision: 0})
+    |> SlopDimension.Repo.update!()
+
+    SlopDimension.Repo.delete_all(Oban.Job)
+
+    assert :done = Media.backfill_channel_batch(channel.id, channel.video_prompt_revision, 0)
+
+    assert_enqueued(
+      worker: EncodeWorker,
+      args: %{
+        message_id: visible_message.id,
+        video_prompt_revision: channel.video_prompt_revision
+      }
+    )
+
+    refute_enqueued(worker: EncodeWorker, args: %{message_id: hidden_message.id})
+  end
+
+  test "an encoding job for a superseded channel prompt revision is ignored" do
+    {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Superseded prompt"})
+    {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "hello"})
+
+    {:ok, updated_channel} =
+      Chat.update_channel(channel, %{video_prompt: "A newer chrome pineapple universe"})
+
+    assert :ok =
+             perform_job(
+               EncodeWorker,
+               %{
+                 message_id: message.id,
+                 video_prompt_revision: channel.video_prompt_revision
+               },
+               attempt: 1
+             )
+
+    media = Media.get_by_message(message.id)
+    assert media.state == "pending"
+    assert is_nil(media.storyboard)
+    assert updated_channel.video_prompt_revision > channel.video_prompt_revision
+  end
+
   test "a later ready clip cannot overtake an earlier pending clip" do
     {:ok, channel} = Chat.create_channel(user_scope(), %{name: "Ordered room"})
     Media.ensure_stream(channel.id)

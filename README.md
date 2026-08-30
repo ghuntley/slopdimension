@@ -39,11 +39,20 @@ MEDIA_ARCHIVE_ROOT=/mnt/slopdimension-media
 MEDIA_RTSP_PUBLISH_BASE_URL=rtsp://encoder:secret@mediamtx.internal:8554/channels
 MEDIA_RTSP_PUBLIC_BASE_URL=rtsp://media.example.com:8554/channels
 MEDIA_FONT_PATH=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
-MEDIA_ENCODER_CONCURRENCY=4
+MEDIA_ENCODER_CONCURRENCY=1
+REACTOR_API_KEY=stored-in-the-deployment-secret-environment
+REACTOR_MODEL=reactor/longlive-v2
+REACTOR_PYTHON_EXECUTABLE=/app/.venv/bin/python
+REACTOR_RENDER_TIMEOUT_MS=300000
+VIDEO_STORYBOARD_POOL_SIZE=1
+MEDIA_SPEECH_EXECUTABLE=espeak-ng
 MTX_AUTHINTERNALUSERS_0_PASS=the-same-publisher-secret
 ```
 
-The archive root must already exist and be writable. On a multi-node deployment, enable `MEDIA_COORDINATOR_ENABLED` on exactly one node; encoder-only nodes set it to `false` while retaining `MEDIA_ENCODER_ENABLED=true`. Override MediaMTX's publisher password with `MTX_AUTHINTERNALUSERS_0_PASS` and use the same secret in `MEDIA_RTSP_PUBLISH_BASE_URL`. Keep publishing credentials and the MediaMTX control and metrics endpoints private. The exe.dev HTTPS proxy carries the browser HLS endpoint; raw RTSP requires direct network access.
+Run `uv sync --frozen` when building media encoder nodes so the pinned Reactor Python SDK is available.
+The archive root must already exist and be writable. On a multi-node deployment, enable `MEDIA_COORDINATOR_ENABLED` on exactly one node; encoder-only nodes set it to `false` while retaining `MEDIA_ENCODER_ENABLED=true`. Override MediaMTX's publisher password with `MTX_AUTHINTERNALUSERS_0_PASS` and use the same secret in `MEDIA_RTSP_PUBLISH_BASE_URL`. Keep Reactor and publishing credentials plus the MediaMTX control and metrics endpoints private. The exe.dev HTTPS proxy carries the browser HLS endpoint; raw RTSP requires direct network access.
+
+Feed hydration is disabled by default. Set `FEEDS_ENABLED=true` only on a node that should poll configured feed sources; the feed UI and stored feed content remain available while hydration is disabled.
 
 To start your Phoenix server:
 

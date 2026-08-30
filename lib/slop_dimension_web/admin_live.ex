@@ -42,6 +42,16 @@ defmodule SlopDimensionWeb.AdminLive do
     {:noreply, result_flash(load(socket), result, "Channel updated.")}
   end
 
+  def handle_event(
+        "validate-channel",
+        %{"resource_id" => id, "channel" => attrs},
+        socket
+      ) do
+    channel_id = String.to_integer(id)
+    forms = Map.put(socket.assigns.channel_forms, channel_id, to_form(attrs, as: :channel))
+    {:noreply, assign(socket, :channel_forms, forms)}
+  end
+
   def handle_event("ban", params, socket) do
     attrs = %{
       "visitor_id" => params["visitor_id"],
@@ -108,6 +118,17 @@ defmodule SlopDimensionWeb.AdminLive do
      )}
   end
 
+  def handle_event("regenerate-media", %{"id" => id}, socket) do
+    media = Enum.find(socket.assigns.media, &(&1.id == String.to_integer(id)))
+
+    {:noreply,
+     result_flash(
+       load(socket),
+       Moderation.regenerate_media(admin(socket), media),
+       "Video regeneration queued with the latest prompt."
+     )}
+  end
+
   def handle_event("start-inference-login", %{"inference" => %{"model" => model}}, socket) do
     result = Moderation.start_inference_login(admin(socket), model)
     {:noreply, result_flash(load(socket), result, "Device login started.")}
@@ -154,6 +175,20 @@ defmodule SlopDimensionWeb.AdminLive do
     |> assign(:stats, Chat.stats())
     |> assign(:connected_visitors, connected_visitors(channels))
     |> assign(:channels, channels)
+    |> assign(
+      :channel_forms,
+      Map.new(channels, fn channel ->
+        {channel.id,
+         to_form(
+           %{
+             "name" => channel.name,
+             "topic" => channel.topic || "",
+             "video_prompt" => channel.video_prompt
+           },
+           as: :channel
+         )}
+      end)
+    )
     |> assign(:channel_messages, Map.new(channels, &{&1.id, Chat.recent_messages(&1, 20)}))
     |> assign(:bans, Moderation.list_bans())
     |> assign(:admins, Accounts.list_admins())
@@ -230,7 +265,11 @@ defmodule SlopDimensionWeb.AdminLive do
               activity={@rate_activity}
             />
           <% :channels -> %>
-            <.channels_panel channels={@channels} messages={@channel_messages} />
+            <.channels_panel
+              channels={@channels}
+              messages={@channel_messages}
+              channel_forms={@channel_forms}
+            />
           <% :bans -> %>
             <.bans_panel bans={@bans} />
           <% :admins -> %>
@@ -301,18 +340,23 @@ defmodule SlopDimensionWeb.AdminLive do
 
   attr :channels, :list, required: true
   attr :messages, :map, required: true
+  attr :channel_forms, :map, required: true
 
   defp channels_panel(assigns) do
     ~H"""
     <section id="admin-channels" class="mt-8 space-y-6">
       <article
         :for={channel <- @channels}
+        id={"admin-channel-#{channel.id}"}
         class="rounded-2xl border border-slate-800 bg-slate-900 p-6"
       >
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 class="text-xl font-bold text-white">#{channel.name}</h2><p class="text-sm text-slate-400">
               {channel.topic}
+            </p>
+            <p class="mt-1 text-xs text-fuchsia-300">
+              Video creative direction · revision {channel.video_prompt_revision}
             </p>
           </div><.form
             for={to_form(%{}, as: :moderation)}
@@ -330,35 +374,7 @@ defmodule SlopDimensionWeb.AdminLive do
               else: "Archive"}</button>
           </.form>
         </div>
-        <.form
-          for={to_form(%{"name" => channel.name, "topic" => channel.topic || ""}, as: :channel)}
-          id={"edit-channel-#{channel.id}"}
-          phx-submit="edit-channel"
-          class="mt-4 grid gap-2 sm:grid-cols-[1fr_2fr_1fr_auto]"
-        >
-          <input type="hidden" name="resource_id" value={channel.id} />
-          <input
-            name="channel[name]"
-            value={channel.name}
-            maxlength="50"
-            required
-            class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-          <input
-            name="channel[topic]"
-            value={channel.topic}
-            maxlength="160"
-            placeholder="Topic"
-            class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-          <input
-            name="reason"
-            required
-            placeholder="Edit reason"
-            class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-          <button class="rounded-lg border border-cyan-500/40 px-4 py-2 text-sm text-cyan-300">Save</button>
-        </.form>
+        <.channel_edit_form channel={channel} form={Map.fetch!(@channel_forms, channel.id)} />
         <div class="mt-5 space-y-2">
           <div
             :for={message <- Map.fetch!(@messages, channel.id)}
@@ -410,6 +426,65 @@ defmodule SlopDimensionWeb.AdminLive do
         </div>
       </article>
     </section>
+    """
+  end
+
+  attr :channel, SlopDimension.Chat.Channel, required: true
+  attr :form, Phoenix.HTML.Form, required: true
+
+  defp channel_edit_form(assigns) do
+    ~H"""
+    <.form
+      for={@form}
+      id={"edit-channel-#{@channel.id}"}
+      phx-change="validate-channel"
+      phx-submit="edit-channel"
+      class="mt-4 grid gap-3 sm:grid-cols-[1fr_2fr_1fr_auto]"
+    >
+      <input type="hidden" name="resource_id" value={@channel.id} />
+      <.input
+        field={@form[:name]}
+        id={"channel-name-#{@channel.id}"}
+        maxlength="50"
+        required
+        class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+      />
+      <div class="sm:col-span-4">
+        <.input
+          field={@form[:video_prompt]}
+          type="textarea"
+          id={"channel-video-prompt-#{@channel.id}"}
+          label="Video creative direction"
+          maxlength="2000"
+          rows="5"
+          required
+          class="min-h-32 w-full resize-y rounded-xl border border-fuchsia-500/30 bg-slate-950 px-4 py-3 text-sm leading-6 text-slate-100 outline-none transition focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-500/20"
+        />
+        <p class="mt-1 text-xs text-slate-500">
+          Shapes this channel's cast, palette, props, humor, and camera language. Global safety and eight-second structure remain enforced.
+        </p>
+      </div>
+      <.input
+        field={@form[:topic]}
+        id={"channel-topic-#{@channel.id}"}
+        maxlength="160"
+        placeholder="Topic"
+        class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+      />
+      <.input
+        id={"channel-edit-reason-#{@channel.id}"}
+        name="reason"
+        value=""
+        required
+        placeholder="Edit reason"
+        class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+      />
+      <button
+        id={"save-channel-#{@channel.id}"}
+        type="submit"
+        class="rounded-lg border border-cyan-500/40 px-4 py-2 text-sm text-cyan-300"
+      >Save</button>
+    </.form>
     """
   end
 
@@ -819,9 +894,14 @@ defmodule SlopDimensionWeb.AdminLive do
           </p>
         </article>
       </div>
-      <div class="grid gap-3 sm:grid-cols-3">
+      <div id="reactor-render-health" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <.metric label="Ready clips" value={Map.get(@operations.states, "ready", 0)} />
         <.metric label="Failed clips" value={Map.get(@operations.states, "failed", 0)} />
+        <.metric label="Outdated clips" value={@operations.outdated_count} />
+        <.metric
+          label="Reactor credential"
+          value={if(@operations.reactor_configured, do: "Configured", else: "Missing")}
+        />
         <.metric label="Oldest queued job · seconds" value={@operations.queue_age_seconds} />
       </div>
       <div id="media-stream-status" class="overflow-hidden rounded-2xl border border-slate-800">
@@ -842,11 +922,20 @@ defmodule SlopDimensionWeb.AdminLive do
           </tbody>
         </table>
       </div>
-      <article :for={item <- @media} class="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+      <article
+        :for={item <- @media}
+        id={"media-item-#{item.id}"}
+        class="rounded-2xl border border-slate-800 bg-slate-900 p-5"
+      >
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p class="font-semibold text-white">#{item.channel.name} · message {item.message_id}</p>
-            <p class="text-sm text-slate-400">{item.state} · attempts {item.attempts}</p>
+            <p class="text-sm text-slate-400">
+              {item.state} · {item.render_provider || "pending"} · version {item.encoding_version} · attempts {item.attempts}
+            </p>
+            <p :if={Media.outdated?(item)} class="mt-1 text-xs font-semibold text-fuchsia-300">
+              Outdated · channel prompt revision {item.channel.video_prompt_revision}
+            </p>
             <p :if={item.last_error} class="mt-2 max-w-3xl text-xs text-rose-300">
               {item.last_error}
             </p>
@@ -859,11 +948,23 @@ defmodule SlopDimensionWeb.AdminLive do
               class="text-sm text-cyan-300"
             >Play</.link>
             <button
-              :if={item.state == "failed" or (item.state == "hidden" and item.last_error)}
+              :if={
+                item.state == "failed" or
+                  (item.state in ["ready", "hidden"] and
+                     (item.encoding_version < Media.encoding_version() or Media.outdated?(item)))
+              }
               phx-click="retry-media"
               phx-value-id={item.id}
               class="text-sm text-amber-300"
             >Retry</button>
+            <button
+              :if={item.state in ["ready", "failed"]}
+              id={"regenerate-media-#{item.id}"}
+              phx-click="regenerate-media"
+              phx-value-id={item.id}
+              data-confirm="Generate a new video using the latest storyboard prompt? The current video stays available until the replacement is ready."
+              class="rounded-lg border border-fuchsia-500/40 px-3 py-1.5 text-sm font-semibold text-fuchsia-300 transition hover:border-fuchsia-300 hover:bg-fuchsia-500/10 hover:text-fuchsia-100"
+            >Regenerate</button>
           </div>
         </div>
       </article>

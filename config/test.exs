@@ -31,6 +31,8 @@ config :slop_dimension,
   media_archive_root: Path.join(System.tmp_dir!(), "slop_dimension_test_media"),
   moderation_classifier: SlopDimension.TestContentClassifier,
   moderation_llm_client: SlopDimension.TestLLMClient,
+  storyboard_workflow: SlopDimension.TestStoryboardWriter,
+  media_renderer: SlopDimension.TestMediaRenderer,
   user_notifier: SlopDimension.TestUserNotifier
 
 # Print only warnings and errors during test

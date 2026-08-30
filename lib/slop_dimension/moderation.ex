@@ -477,6 +477,40 @@ defmodule SlopDimension.Moderation do
 
   def retry_media(%Admin{}, %MessageMedia{}), do: {:error, :unauthorized}
 
+  def regenerate_media(%Admin{enabled: true} = admin, %MessageMedia{} = media) do
+    Multi.new()
+    |> Multi.update(:media, Media.regenerate_changeset(media))
+    |> Oban.insert(
+      :media_job,
+      EncodeWorker.new(
+        %{
+          message_id: media.message_id,
+          regenerate: true,
+          video_prompt_revision: Media.channel_video_prompt_revision(media.channel_id)
+        },
+        unique: false
+      )
+    )
+    |> Multi.run(:audit, fn repo, %{media: updated} ->
+      insert_audit(
+        repo,
+        admin,
+        "media.regenerated",
+        "message_media",
+        updated.id,
+        "Manual regeneration from admin console",
+        %{
+          "message_id" => updated.message_id,
+          "channel_id" => updated.channel_id
+        }
+      )
+    end)
+    |> Repo.transaction()
+    |> unwrap(:media)
+  end
+
+  def regenerate_media(%Admin{}, %MessageMedia{}), do: {:error, :unauthorized}
+
   def archive_channel(%Admin{enabled: true} = admin, %Channel{} = channel, reason) do
     update_channel_state(admin, channel, reason, :archive)
   end
@@ -492,8 +526,17 @@ defmodule SlopDimension.Moderation do
   def update_channel(%Admin{enabled: true} = admin, %Channel{} = channel, attrs, reason) do
     Multi.new()
     |> Multi.update(:channel, Channel.changeset(channel, attrs))
+    |> Multi.run(:prompt_backfill, fn _repo, %{channel: updated} ->
+      if updated.video_prompt_revision > channel.video_prompt_revision do
+        Oban.insert(Media.prompt_backfill_job(updated))
+      else
+        {:ok, :unchanged}
+      end
+    end)
     |> Multi.run(:audit, fn repo, %{channel: updated} ->
-      insert_audit(repo, admin, "channel.updated", "channel", updated.id, reason, %{})
+      insert_audit(repo, admin, "channel.updated", "channel", updated.id, reason, %{
+        "video_prompt_changed" => updated.video_prompt_revision > channel.video_prompt_revision
+      })
     end)
     |> Repo.transaction()
     |> case do

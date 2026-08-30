@@ -1,0 +1,26 @@
+version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "reactor-sdk"
+version = "1.1.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/23/51/0ef59cdbb32454571db44f0c24cce6ffbe54cfec5dd378424fe71015193e/reactor_sdk-1.1.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:c34ee976f7a47b4ddf7416f4e71d55ecf2e234e7b4c39a7963bb5a07ce5102a8", size = 8895071, upload-time = "2026-08-21T19:38:43.011Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/ed/7e7d613e54585d7a864d6641508506ee4b0418238da7b9e19213643c6c10/reactor_sdk-1.1.1-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:2d692458534161b6554edec64538734852cfb6bb12ad09d30430b2c81912cf58", size = 10131754, upload-time = "2026-08-21T19:38:45.269Z" },
+    { url = "https://files.pythonhosted.org/packages/86/ff/da93aaed0265f069ce6e1611b8140002134aab1376379943bcd32eb75d98/reactor_sdk-1.1.1-py3-none-manylinux_2_34_aarch64.whl", hash = "sha256:6b2557b7ada016e044a7274c10d4f856cc4779e88537fcfbd17e16b7d7a93c4d", size = 10258791, upload-time = "2026-08-21T19:38:47.264Z" },
+    { url = "https://files.pythonhosted.org/packages/23/3e/9cf8becbfd86c51316dddb13b3f854b118ea7e15f54ab20286b7cf9529f2/reactor_sdk-1.1.1-py3-none-manylinux_2_34_x86_64.whl", hash = "sha256:807c4e025f55b84f52bf8a43ef01a56712d2a87f3d684a4f53a3bebef16dd7ae", size = 10929826, upload-time = "2026-08-21T19:38:49.34Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/b9/db3a37df996bda9bc23f4fab00a7909ee3a62d5f9d145cd322ad02bf4d7a/reactor_sdk-1.1.1-py3-none-win_amd64.whl", hash = "sha256:1251c5010fdc3fbbee48b3175815d7849762cb5c272276e4116353c2c3af0d37", size = 9648453, upload-time = "2026-08-21T19:38:51.421Z" },
+]
+
+[[package]]
+name = "slop-dimension-media"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "reactor-sdk" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "reactor-sdk", specifier = "==1.1.1" }]

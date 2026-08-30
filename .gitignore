@@ -16,6 +16,9 @@ devenv.local.yaml
 /deps/
 /doc/
 /cover/
+/.venv/
+__pycache__/
+*.py[cod]
 /priv/static/assets/
 /priv/static/cache_manifest.json
 /.elixir_ls/

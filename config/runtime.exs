@@ -34,11 +34,12 @@ media_coordinator_enabled =
 moderation_worker_enabled =
   System.get_env("MODERATION_WORKER_ENABLED", to_string(config_env() != :test)) in ~w(true 1)
 
-feeds_enabled = System.get_env("FEEDS_ENABLED", to_string(config_env() != :test)) in ~w(true 1)
+feeds_enabled = System.get_env("FEEDS_ENABLED", "false") in ~w(true 1)
 config :slop_dimension, feeds_enabled: feeds_enabled
 
 moderation_pool_size = String.to_integer(System.get_env("MODERATION_POOL_SIZE", "4"))
 moderation_pool_overflow = String.to_integer(System.get_env("MODERATION_POOL_OVERFLOW", "4"))
+storyboard_pool_size = String.to_integer(System.get_env("VIDEO_STORYBOARD_POOL_SIZE", "1"))
 
 config :slop_dimension, SlopDimension.Jido,
   agent_pools: [
@@ -46,7 +47,9 @@ config :slop_dimension, SlopDimension.Jido,
      size: moderation_pool_size,
      max_overflow: moderation_pool_overflow,
      strategy: :fifo,
-     worker_opts: [debug: false]}
+     worker_opts: [debug: false]},
+    {:video_storyboarders, SlopDimension.Media.StoryboardAgent,
+     size: storyboard_pool_size, max_overflow: 0, strategy: :fifo, worker_opts: [debug: false]}
   ]
 
 media_archive_root =
@@ -63,12 +66,29 @@ media_rtsp_publish_base_url =
       else: "rtsp://encoder:development-only-change-me@127.0.0.1:8554/channels"
     )
 
+reactor_api_key = System.get_env("REACTOR_API_KEY")
+
+if config_env() == :prod and media_encoder_enabled and is_nil(reactor_api_key) do
+  raise "REACTOR_API_KEY is required on production media encoder nodes"
+end
+
 config :slop_dimension,
   media_enabled: media_enabled,
   media_encoder_enabled: media_encoder_enabled,
   media_coordinator_enabled: media_coordinator_enabled,
   media_archive_root: media_archive_root,
   media_rtsp_publish_base_url: media_rtsp_publish_base_url,
+  reactor_model: System.get_env("REACTOR_MODEL", "reactor/longlive-v2"),
+  reactor_python_executable:
+    System.get_env(
+      "REACTOR_PYTHON_EXECUTABLE",
+      Application.fetch_env!(:slop_dimension, :reactor_python_executable)
+    ),
+  reactor_render_timeout_ms:
+    String.to_integer(System.get_env("REACTOR_RENDER_TIMEOUT_MS", "300000")),
+  storyboard_timeout_ms:
+    String.to_integer(System.get_env("VIDEO_STORYBOARD_TIMEOUT_MS", "30000")),
+  media_speech_executable: System.get_env("MEDIA_SPEECH_EXECUTABLE", "espeak-ng"),
   media_rtsp_public_base_url:
     System.get_env("MEDIA_RTSP_PUBLIC_BASE_URL", "rtsp://localhost:8554/channels"),
   media_font_path:
@@ -82,7 +102,7 @@ oban_queues =
         Keyword.put(
           queues,
           :media,
-          String.to_integer(System.get_env("MEDIA_ENCODER_CONCURRENCY", "4"))
+          String.to_integer(System.get_env("MEDIA_ENCODER_CONCURRENCY", "1"))
         ),
       else: queues
   end)
@@ -112,7 +132,8 @@ oban_plugins = if cron == [], do: [], else: [{Oban.Plugins.Cron, crontab: cron}]
 
 config :slop_dimension, Oban,
   queues: if(oban_queues == [], do: false, else: oban_queues),
-  plugins: oban_plugins
+  plugins: oban_plugins,
+  lifeline: [rescue_after: {10, :minutes}]
 
 if config_env() == :dev do
   # Reload browser tabs when matching files change.

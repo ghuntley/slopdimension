@@ -8,9 +8,10 @@ defmodule SlopDimension.Media do
     ChannelActor,
     ChannelStream,
     EncodeWorker,
-    FeedRenderer,
     MediaReaction,
     MessageMedia,
+    Renderer,
+    Storyboard,
     Storage
   }
 
@@ -18,7 +19,8 @@ defmodule SlopDimension.Media do
 
   @width 1280
   @height 720
-  @encoding_version 2
+  @encoding_version 5
+  @storyboard_version Storyboard.version()
   @viewer_queue_limit 100
 
   def enabled?, do: Application.get_env(:slop_dimension, :media_enabled, false)
@@ -29,6 +31,10 @@ defmodule SlopDimension.Media do
 
   def storage_required?, do: encoder_enabled?() or coordinator_enabled?()
   def encoding_version, do: @encoding_version
+
+  def outdated?(%MessageMedia{channel: %Channel{} = channel} = media),
+    do: outdated_media?(media, channel)
+
   def topic(channel_id), do: "media:#{channel_id}"
   def playback_topic(channel_id), do: "media_playback:#{channel_id}"
 
@@ -152,6 +158,9 @@ defmodule SlopDimension.Media do
     |> max(4_000)
   end
 
+  def reactor_duration_ms(:chat), do: Storyboard.duration_ms(:chat)
+  def reactor_duration_ms(:feed), do: Storyboard.duration_ms(:feed)
+
   def advance_cursor(nil, candidate), do: candidate
   def advance_cursor(current, candidate), do: max(current, candidate)
 
@@ -172,7 +181,11 @@ defmodule SlopDimension.Media do
       })
     end)
     |> Oban.insert(:media_job, fn %{^message_key => message} ->
-      EncodeWorker.new(%{message_id: message.id, encoding_version: @encoding_version})
+      EncodeWorker.new(%{
+        message_id: message.id,
+        encoding_version: @encoding_version,
+        video_prompt_revision: channel_video_prompt_revision(message.channel_id)
+      })
     end)
   end
 
@@ -216,7 +229,32 @@ defmodule SlopDimension.Media do
     queue_age_seconds =
       if oldest_job_at, do: max(DateTime.diff(DateTime.utc_now(), oldest_job_at), 0), else: 0
 
-    %{states: states, streams: streams, queue_age_seconds: queue_age_seconds}
+    outdated_count =
+      MessageMedia
+      |> join(:inner, [media], channel in assoc(media, :channel))
+      |> join(:inner, [media, _channel], message in assoc(media, :message))
+      |> where(
+        [media, channel, message],
+        is_nil(message.deleted_at) and media.state != "hidden" and
+          (media.encoding_version < ^@encoding_version or
+             media.video_prompt_revision < channel.video_prompt_revision)
+      )
+      |> Repo.aggregate(:count, :id)
+
+    %{
+      states: states,
+      streams: streams,
+      queue_age_seconds: queue_age_seconds,
+      outdated_count: outdated_count,
+      reactor_configured: reactor_configured?()
+    }
+  end
+
+  def reactor_configured? do
+    case System.get_env("REACTOR_API_KEY") do
+      key when is_binary(key) -> String.starts_with?(key, "rk_") and byte_size(key) > 8
+      _other -> false
+    end
   end
 
   def backfill do
@@ -224,15 +262,50 @@ defmodule SlopDimension.Media do
     run_backfill_batches(0)
   end
 
-  def backfill_batch(after_id, limit \\ 500) do
+  def backfill_batch(after_id, limit \\ 500), do: backfill_batch(after_id, limit, [])
+
+  def backfill_channel_batch(channel_id, video_prompt_revision, after_id, limit \\ 500) do
+    case Repo.get(Channel, channel_id) do
+      %Channel{video_prompt_revision: ^video_prompt_revision} ->
+        backfill_batch(after_id, limit,
+          channel_id: channel_id,
+          video_prompt_revision: video_prompt_revision
+        )
+
+      _other ->
+        :done
+    end
+  end
+
+  def prompt_backfill_job(%Channel{} = channel) do
+    SlopDimension.Media.BackfillWorker.new(%{
+      after_id: 0,
+      channel_id: channel.id,
+      video_prompt_revision: channel.video_prompt_revision
+    })
+  end
+
+  def channel_video_prompt_revision(channel_id) do
+    Repo.one!(
+      from channel in Channel,
+        where: channel.id == ^channel_id,
+        select: channel.video_prompt_revision
+    )
+  end
+
+  defp backfill_batch(after_id, limit, opts) do
+    channel_id = Keyword.get(opts, :channel_id)
     if after_id == 0, do: prepare_streams()
 
-    messages =
+    query =
       Message
       |> where([m], m.id > ^after_id and is_nil(m.deleted_at))
       |> order_by([m], asc: m.id)
       |> limit(^limit)
-      |> Repo.all()
+      |> preload(:channel)
+
+    query = if channel_id, do: where(query, [m], m.channel_id == ^channel_id), else: query
+    messages = Repo.all(query)
 
     result =
       Enum.reduce_while(messages, :ok, fn message, :ok ->
@@ -243,10 +316,14 @@ defmodule SlopDimension.Media do
               {:error, _step, reason, _changes} -> {:halt, {:error, reason}}
             end
 
-          %MessageMedia{encoding_version: version} when version < @encoding_version ->
-            case enqueue_encoding_upgrade(message) do
-              {:ok, _job} -> {:cont, :ok}
-              {:error, reason} -> {:halt, {:error, reason}}
+          %MessageMedia{} = media ->
+            if outdated_media?(media, message.channel) do
+              case enqueue_encoding_upgrade(message) do
+                {:ok, _job} -> {:cont, :ok}
+                {:error, reason} -> {:halt, {:error, reason}}
+              end
+            else
+              {:cont, :ok}
             end
 
           _media ->
@@ -289,15 +366,29 @@ defmodule SlopDimension.Media do
     )
     |> Oban.insert(
       :media_job,
-      EncodeWorker.new(%{message_id: message.id, encoding_version: @encoding_version})
+      EncodeWorker.new(%{
+        message_id: message.id,
+        encoding_version: @encoding_version,
+        video_prompt_revision: message.channel.video_prompt_revision
+      })
     )
     |> Repo.transaction()
   end
 
   defp enqueue_encoding_upgrade(message) do
-    %{message_id: message.id, encoding_version: @encoding_version}
+    %{
+      message_id: message.id,
+      encoding_version: @encoding_version,
+      video_prompt_revision: message.channel.video_prompt_revision
+    }
     |> EncodeWorker.new()
     |> Oban.insert()
+  end
+
+  defp outdated_media?(media, channel) do
+    media.state != "hidden" and
+      (media.encoding_version < @encoding_version or
+         media.video_prompt_revision < channel.video_prompt_revision)
   end
 
   defp seed_stream(channel_id) do
@@ -327,22 +418,59 @@ defmodule SlopDimension.Media do
       when is_binary(error),
       do: MessageMedia.changeset(media, %{last_error: nil})
 
+  def retry_changeset(%MessageMedia{state: "ready", encoding_version: version} = media)
+      when version < @encoding_version,
+      do: MessageMedia.changeset(media, %{last_error: nil})
+
   def retry_changeset(%MessageMedia{} = media),
     do: Ecto.Changeset.add_error(MessageMedia.changeset(media, %{}), :state, "must be failed")
 
-  def encode_message(message_id, attempt) do
+  def regenerate_changeset(%MessageMedia{state: state} = media)
+      when state in ["ready", "failed"] do
+    next_state = if state == "failed", do: "pending", else: state
+
+    MessageMedia.changeset(media, %{
+      state: next_state,
+      storyboard: nil,
+      storyboard_version: nil,
+      storyboard_model: nil,
+      video_prompt_revision: 0,
+      last_error: nil
+    })
+  end
+
+  def regenerate_changeset(%MessageMedia{} = media) do
+    Ecto.Changeset.add_error(
+      MessageMedia.changeset(media, %{}),
+      :state,
+      "must be ready or failed"
+    )
+  end
+
+  def encode_message(message_id, attempt, opts \\ []) do
     media = Repo.get_by!(MessageMedia, message_id: message_id)
+    regenerate? = Keyword.get(opts, :regenerate, false)
+    requested_prompt_revision = Keyword.get(opts, :video_prompt_revision)
 
     message =
       Message |> Repo.get!(message_id) |> Repo.preload([:channel, feed_item: :feed_source])
 
     cond do
-      media.state in ["ready", "hidden"] and media.encoding_version >= @encoding_version and
+      media.state == "hidden" and archive_exists?(media) ->
+        :ok
+
+      is_integer(requested_prompt_revision) and
+          requested_prompt_revision < message.channel.video_prompt_revision ->
+        :ok
+
+      not regenerate? and media.state == "ready" and
+        media.encoding_version >= @encoding_version and
+        media.video_prompt_revision >= message.channel.video_prompt_revision and
           archive_exists?(media) ->
         :ok
 
       true ->
-        do_encode(media, message, attempt)
+        do_encode(media, message, attempt, regenerate?)
     end
   end
 
@@ -370,43 +498,266 @@ defmodule SlopDimension.Media do
     path
   end
 
-  defp do_encode(media, message, attempt) do
-    {_, _} =
-      MessageMedia
-      |> where([m], m.id == ^media.id and m.state != "hidden")
-      |> Repo.update_all(set: [state: "encoding", attempts: attempt, last_error: nil])
+  defp do_encode(media, message, attempt, regenerate?) do
+    replacing? =
+      archive_exists?(media) and
+        (media.encoding_version < @encoding_version or regenerate? or
+           media.video_prompt_revision < message.channel.video_prompt_revision)
+
+    unless replacing? do
+      {_, _} =
+        MessageMedia
+        |> where([m], m.id == ^media.id and m.state != "hidden")
+        |> Repo.update_all(set: [state: "encoding", attempts: attempt, last_error: nil])
+    end
 
     relative = Storage.relative_path(message.channel_id, message.id, message.body)
     {:ok, destination} = Storage.absolute_path(relative)
     :ok = File.mkdir_p(Path.dirname(destination))
     temp = destination <> ".#{System.unique_integer([:positive])}.tmp.mp4"
-    text = card_text(message)
-    text_path = destination <> ".#{System.unique_integer([:positive])}.txt"
+    download = destination <> ".#{System.unique_integer([:positive])}.tmp.ts"
 
     try do
-      File.write!(text_path, text)
+      with {:ok, current, storyboard, kind} <- ensure_storyboard(media, message),
+           :ok <- Renderer.module().render(storyboard, download, timeout: render_timeout_ms()),
+           {_, 0} <- normalize_reactor_video(download, temp, storyboard, kind),
+           :ok <- probe_video(temp) do
+        finish_encode(
+          current,
+          temp,
+          relative,
+          kind,
+          storyboard["channel_video_prompt_revision"]
+        )
+      else
+        {output, status} when is_integer(status) ->
+          fail_encode(media, attempt, {:normalization_failed, output}, replacing?)
 
-      result =
-        if message.feed_item,
-          do: FeedRenderer.render(message.feed_item, temp),
-          else: run_ffmpeg(text_path, temp, duration_ms(message.body))
-
-      case result do
-        {_, 0} ->
-          case probe_video(temp) do
-            :ok -> finish_encode(media, temp, relative)
-            {:error, reason} -> fail_encode(media, attempt, reason)
-          end
-
-        {output, _} ->
-          fail_encode(media, attempt, output)
+        {:error, reason} ->
+          fail_encode(media, attempt, reason, replacing?)
       end
     after
-      File.rm(text_path)
+      File.rm(download)
       File.rm(temp)
     end
-  rescue
-    error -> fail_encode(media, attempt, Exception.message(error))
+  end
+
+  defp ensure_storyboard(
+         %MessageMedia{storyboard: storyboard, storyboard_version: version} = media,
+         message
+       )
+       when is_map(storyboard) and version == @storyboard_version do
+    if storyboard["channel_video_prompt_revision"] == message.channel.video_prompt_revision do
+      {:ok, media, storyboard, message_kind(message)}
+    else
+      write_storyboard(media, message)
+    end
+  end
+
+  defp ensure_storyboard(media, message), do: write_storyboard(media, message)
+
+  defp write_storyboard(media, message) do
+    kind = message_kind(message)
+
+    writer =
+      Application.get_env(
+        :slop_dimension,
+        :storyboard_workflow,
+        SlopDimension.Media.JidoStoryboardWriter
+      )
+
+    with {:ok, %{object: object, model: model}} <-
+           writer.write(storyboard_content(message, kind), kind,
+             timeout: storyboard_timeout_ms(),
+             creative_direction: message.channel.video_prompt
+           ),
+         {:ok, storyboard} <- Storyboard.validate(object, kind, message.id),
+         storyboard =
+           Map.put(
+             storyboard,
+             "channel_video_prompt_revision",
+             message.channel.video_prompt_revision
+           ),
+         :ok <- moderate_storyboard(storyboard),
+         {:ok, updated} <-
+           media
+           |> MessageMedia.changeset(%{
+             storyboard: storyboard,
+             storyboard_version: Storyboard.version(),
+             storyboard_model: model
+           })
+           |> Repo.update() do
+      {:ok, updated, storyboard, kind}
+    else
+      {:error, reason} -> {:error, reason}
+      _other -> {:error, :storyboard_unavailable}
+    end
+  end
+
+  defp moderate_storyboard(storyboard) do
+    classifier =
+      Application.get_env(
+        :slop_dimension,
+        :moderation_classifier,
+        SlopDimension.Moderation.JidoClassifier
+      )
+
+    case classifier.classify("Video storyboard", Storyboard.moderation_text(storyboard),
+           timeout: 3_000
+         ) do
+      {:ok, %{outcome: :allowed}} -> :ok
+      {:ok, _decision} -> {:error, :storyboard_rejected}
+      {:error, _reason} -> {:error, :storyboard_moderation_unavailable}
+    end
+  end
+
+  defp storyboard_content(message, :chat), do: %{"message" => message.body}
+
+  defp storyboard_content(message, :feed) do
+    item = message.feed_item
+
+    %{
+      "publisher" => SlopDimension.Feeds.publisher_name(item.feed_source.key),
+      "headline" => item.headline,
+      "description" => item.description,
+      "article_paragraphs" => item.article_paragraphs || []
+    }
+  end
+
+  defp message_kind(%Message{feed_item: nil}), do: :chat
+  defp message_kind(%Message{}), do: :feed
+
+  defp normalize_reactor_video(input_path, output_path, storyboard, kind) do
+    narration_path = output_path <> ".narration.txt"
+    audio_path = output_path <> ".narration.wav"
+    caption_paths = write_caption_files(output_path, storyboard["beats"])
+
+    try do
+      File.write!(narration_path, storyboard["narration"])
+
+      with {_, 0} <- synthesize_narration(narration_path, audio_path),
+           result <- mux_storyboard(input_path, audio_path, output_path, storyboard, kind) do
+        result
+      end
+    after
+      Enum.each([narration_path, audio_path | caption_paths], &File.rm/1)
+    end
+  end
+
+  defp synthesize_narration(narration_path, audio_path) do
+    executable = Application.fetch_env!(:slop_dimension, :media_speech_executable)
+    executable = System.find_executable(executable) || executable
+
+    System.cmd(
+      executable,
+      [
+        "-v",
+        "en-us+m3",
+        "-s",
+        "185",
+        "-p",
+        "58",
+        "-a",
+        "150",
+        "-f",
+        narration_path,
+        "-w",
+        audio_path
+      ],
+      stderr_to_stdout: true
+    )
+  end
+
+  defp write_caption_files(output_path, beats) do
+    beats
+    |> Enum.with_index()
+    |> Enum.map(fn {beat, index} ->
+      path = output_path <> ".caption-#{index}.txt"
+      File.write!(path, beat["caption"] |> String.upcase() |> wrap_text(30))
+      path
+    end)
+  end
+
+  defp mux_storyboard(input_path, audio_path, output_path, storyboard, kind) do
+    duration = Storyboard.duration_ms(kind) / 1_000
+    duration_arg = :erlang.float_to_binary(duration, decimals: 3)
+
+    video_filters =
+      ["pad=1280:720:0:8:black", "fps=30"] ++
+        caption_filters(output_path, storyboard, duration)
+
+    filter =
+      "[0:v]#{Enum.join(video_filters, ",")}[v];" <>
+        "[1:a]aresample=48000,apad,atrim=0:#{duration_arg}[a]"
+
+    System.cmd(
+      System.find_executable("ffmpeg") || "ffmpeg",
+      [
+        "-y",
+        "-i",
+        input_path,
+        "-i",
+        audio_path,
+        "-filter_complex",
+        filter,
+        "-map",
+        "[v]",
+        "-map",
+        "[a]",
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "baseline",
+        "-g",
+        "30",
+        "-keyint_min",
+        "30",
+        "-sc_threshold",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-t",
+        duration_arg,
+        "-movflags",
+        "+faststart",
+        output_path
+      ],
+      stderr_to_stdout: true
+    )
+  end
+
+  defp caption_filters(output_path, storyboard, duration) do
+    beats = storyboard["beats"]
+    target_chunks = storyboard["target_chunks"]
+
+    beats
+    |> Enum.with_index()
+    |> Enum.map(fn {beat, index} ->
+      next = Enum.at(beats, index + 1)
+      start_at = beat["at_chunk"] / target_chunks * duration
+      end_at = if next, do: next["at_chunk"] / target_chunks * duration, else: duration
+      caption_path = escape_filter_path(output_path <> ".caption-#{index}.txt")
+      font = escape_filter_path(Application.fetch_env!(:slop_dimension, :media_font_path))
+
+      "drawtext=fontfile='#{font}':textfile='#{caption_path}':expansion=none:" <>
+        "fontcolor=white:fontsize=58:line_spacing=8:borderw=6:bordercolor=black:" <>
+        "x=(w-text_w)/2:y=h-text_h-72:enable='between(t\\,#{start_at}\\,#{end_at})'"
+    end)
+  end
+
+  defp escape_filter_path(path) do
+    path
+    |> String.replace("\\", "\\\\")
+    |> String.replace(":", "\\:")
+    |> String.replace("'", "\\'")
   end
 
   defp run_ffmpeg(text_path, output_path, duration) do
@@ -425,9 +776,16 @@ defmodule SlopDimension.Media do
         "lavfi",
         "-i",
         "color=c=0x07111f:s=#{@width}x#{@height}:r=30:d=#{seconds}",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=channel_layout=stereo:sample_rate=48000",
         "-vf",
         filter,
-        "-an",
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
         "-c:v",
         "libx264",
         "-profile:v",
@@ -440,6 +798,12 @@ defmodule SlopDimension.Media do
         "0",
         "-pix_fmt",
         "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-t",
+        seconds,
         "-movflags",
         "+faststart",
         output_path
@@ -456,10 +820,8 @@ defmodule SlopDimension.Media do
            [
              "-v",
              "error",
-             "-select_streams",
-             "v:0",
              "-show_entries",
-             "stream=codec_name,width,height,pix_fmt",
+             "stream=codec_type,codec_name,width,height,pix_fmt,sample_rate,channels",
              "-of",
              "json",
              path
@@ -472,18 +834,23 @@ defmodule SlopDimension.Media do
   end
 
   defp validate_probe(json) do
-    with {:ok, %{"streams" => [stream | _]}} <- Jason.decode(json),
-         "h264" <- stream["codec_name"],
-         @width <- stream["width"],
-         @height <- stream["height"],
-         "yuv420p" <- stream["pix_fmt"] do
+    with {:ok, %{"streams" => streams}} <- Jason.decode(json),
+         video when is_map(video) <- Enum.find(streams, &(&1["codec_type"] == "video")),
+         audio when is_map(audio) <- Enum.find(streams, &(&1["codec_type"] == "audio")),
+         "h264" <- video["codec_name"],
+         @width <- video["width"],
+         @height <- video["height"],
+         "yuv420p" <- video["pix_fmt"],
+         "aac" <- audio["codec_name"],
+         "48000" <- audio["sample_rate"],
+         2 <- audio["channels"] do
       :ok
     else
       _ -> {:error, "ffprobe returned an incompatible video stream"}
     end
   end
 
-  defp finish_encode(media, temp, relative) do
+  defp finish_encode(media, temp, relative, kind, video_prompt_revision) do
     checksum = file_checksum(temp)
 
     {:ok, _} = Storage.publish(temp, relative)
@@ -504,12 +871,14 @@ defmodule SlopDimension.Media do
           state: state,
           relative_path: relative,
           checksum: checksum,
-          duration_ms: duration_ms(Repo.get!(Message, media.message_id).body),
+          duration_ms: reactor_duration_ms(kind),
           codec: "h264",
           width: @width,
           height: @height,
           encoded_at: now,
           encoding_version: @encoding_version,
+          video_prompt_revision: video_prompt_revision,
+          render_provider: "reactor",
           last_error: nil
         })
         |> Repo.update!()
@@ -528,12 +897,24 @@ defmodule SlopDimension.Media do
     :ok
   end
 
-  defp fail_encode(media, attempt, output) do
-    error = output |> to_string() |> String.slice(0, 1_000)
+  defp fail_encode(media, attempt, output, upgrading?) do
+    error = sanitized_render_error(output)
     terminal? = attempt >= 10
 
     current = Repo.get!(MessageMedia, media.id)
 
+    if upgrading? and current.state in ["ready", "hidden"] do
+      current
+      |> MessageMedia.changeset(%{attempts: attempt, last_error: error})
+      |> Repo.update!()
+
+      if terminal?, do: :ok, else: {:error, error}
+    else
+      fail_new_encode(current, media, attempt, error, terminal?)
+    end
+  end
+
+  defp fail_new_encode(current, media, attempt, error, terminal?) do
     next_state = archive_state(current.state, {:failed, terminal?})
 
     updated =
@@ -559,6 +940,16 @@ defmodule SlopDimension.Media do
       {:error, error}
     end
   end
+
+  defp sanitized_render_error({kind, _detail}) when is_atom(kind), do: Atom.to_string(kind)
+  defp sanitized_render_error(kind) when is_atom(kind), do: Atom.to_string(kind)
+  defp sanitized_render_error(_other), do: "renderer_failed"
+
+  defp storyboard_timeout_ms,
+    do: Application.get_env(:slop_dimension, :storyboard_timeout_ms, 30_000)
+
+  defp render_timeout_ms,
+    do: Application.get_env(:slop_dimension, :reactor_render_timeout_ms, 300_000)
 
   def hide_message(repo \\ Repo, message_id) do
     case get_by_message(message_id) do
@@ -886,12 +1277,12 @@ defmodule SlopDimension.Media do
            message.id == ^stream.current_message_id and is_nil(message.deleted_at) and
              media.state != "hidden"
          )
-         |> select([message, media], {message, media.id})
+         |> select([message, media], {message, media.id, media.render_provider})
          |> Repo.one() do
       nil ->
         nil
 
-      {message, media_id} ->
+      {message, media_id, render_provider} ->
         %{
           id: message.id,
           media_id: media_id,
@@ -901,6 +1292,7 @@ defmodule SlopDimension.Media do
           kind: stream.current_playback_kind,
           started_at: stream.current_started_at,
           duration_ms: stream.current_duration_ms,
+          render_kind: if(render_provider == "reactor", do: "ai_visualization", else: "legacy"),
           reactions: reaction_counts(media_id)
         }
     end
@@ -1031,12 +1423,6 @@ defmodule SlopDimension.Media do
          true <- File.regular?(path) do
       {:ok, path}
     end
-  end
-
-  defp card_text(message) do
-    body = message.body |> String.replace(~r/\s+/u, " ") |> wrap_text(42)
-
-    "SLOP DIMENSION  ·  ##{message.channel.name}\n#{message.nickname}  ·  #{Calendar.strftime(message.inserted_at, "%Y-%m-%d %H:%M UTC")}\n\n#{body}"
   end
 
   def wrap_text(text, width) when is_binary(text) and is_integer(width) and width > 0 do

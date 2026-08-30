@@ -23,3 +23,7 @@ Architecture Decision Records (ADRs) capture durable technical decisions for Slo
 | [0017](0017-ingest-family-safe-rss-stories-as-channel-video.md) | Accepted | Ingest family-safe RSS stories as channel video |
 | [0018](0018-use-webrtc-first-playback-with-hls-fallback.md) | Accepted | Use WebRTC-first playback with HLS fallback |
 | [0019](0019-use-source-adapters-for-default-feed-channels.md) | Accepted | Use source adapters for default feed channels |
+| [0020](0020-generate-message-video-with-reactor.md) | Accepted | Generate message video with Reactor |
+| [0021](0021-add-meme-narration-and-audio-to-reactor-video.md) | Accepted | Add meme narration and audio to Reactor video |
+| [0022](0022-standardize-feral-eight-second-storyboards.md) | Accepted | Standardize feral eight-second storyboards |
+| [0023](0023-layer-channel-creative-direction-over-video-storyboards.md) | Accepted | Layer channel creative direction over video storyboards |
