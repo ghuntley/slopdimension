@@ -5,7 +5,7 @@ description: Implement or review SlopDimension admin authentication, authorizati
 
 # SlopDimension Moderation and Security
 
-Read [ADR 0003](../../../docs/adr/0003-separate-anonymous-visitors-from-admin-accounts.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), [ADR 0005](../../../docs/adr/0005-use-auditable-privacy-preserving-moderation.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing authentication or moderation.
+Read [ADR 0003](../../../docs/adr/0003-separate-anonymous-visitors-from-admin-accounts.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), [ADR 0005](../../../docs/adr/0005-use-auditable-privacy-preserving-moderation.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing authentication or moderation. Read [ADR 0013](../../../docs/adr/0013-separate-durable-media-votes-from-ephemeral-audience-reactions.md) when anonymous viewers react to media.
 
 ## Enforce authority in the domain
 
@@ -28,6 +28,8 @@ Read [ADR 0003](../../../docs/adr/0003-separate-anonymous-visitors-from-admin-ac
 - Accept forwarded client addresses only through explicitly configured trusted proxy behavior. Treat missing or untrusted address data as unavailable rather than guessing.
 - Make IP coverage optional because shared addresses can block unrelated visitors.
 - Keep message and channel-creation limits per anonymous session: six messages per ten seconds and three channel creations per hour. Keep counters and recent rejection activity supervised but restart-ephemeral.
+- Enforce reaction pulse limits by anonymous session without persisting individual pulses. Banned visitors cannot mutate votes or publish bursts.
+- A durable reaction may retain the anonymous visitor ID solely for its uniqueness constraint. Browser snapshots, aggregate events, animation events, logs, and audit metadata must not expose that ID or any IP-derived value.
 
 ## Test security invariants
 

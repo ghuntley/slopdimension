@@ -16,7 +16,7 @@ Use the `slopdimension-media-streaming` skill as well when work affects message-
 - Keep LiveViews responsible for connection state and presentation. Call context APIs for validation, authorization, persistence, and domain transitions; do not query the repository directly from LiveViews.
 - For immersive channel pages, keep layout and local reader controls in LiveView, CSS, and hooks while obtaining playback and queue state through `SlopDimension.Media`. LiveView patches must not remount or retarget the continuous HLS iframe.
 - For the home television, keep selection URL-addressable and restore only public slugs. Preserve its iframe for updates within a channel; replace it exactly once only for an explicit or archival channel tune.
-- Keep the MVP browser-rendered. Do not introduce a public JSON API, ordinary user accounts, private rooms, replies, reactions, visitor message edits, or older-history search/pagination unless the user expands scope.
+- Keep the MVP browser-rendered. Do not introduce a public JSON API, ordinary user accounts, private rooms, replies, visitor message edits, or older-history search/pagination unless the user expands scope.
 
 ## Honor domain contracts
 
@@ -25,6 +25,8 @@ Use the `slopdimension-media-streaming` skill as well when work affects message-
 - Load at most the newest 100 visible messages and return them in deterministic chronological order.
 - Keep anonymous visitor identifiers in signed sessions. Treat them as continuity rather than authentication.
 - Persist first, then publish committed representations. Make mutations return explicit success or changeset/domain errors that LiveViews can render.
+- For media reactions, keep one replaceable vote per anonymous visitor and media item. Put persistence and current-media validation in `SlopDimension.Media`; keep LiveViews responsible for accessible controls, ephemeral animation, and applying sanitized realtime state.
+- Render reactions on both viewing surfaces without remounting the stable HLS iframe. Fullscreen the enclosing video stage when overlays must remain interactive.
 
 ## Test at the appropriate boundary
 

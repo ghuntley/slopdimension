@@ -5,7 +5,7 @@ description: Implement or review SlopDimension message-video encoding, channel a
 
 # SlopDimension Media Streaming
 
-Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, and ADR 0012 completely before changing media behavior. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access or deletion behavior changes.
+Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 completely before changing media behavior. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access, deletion behavior, or anonymous reactions change.
 
 ## Preserve durable ordering
 
@@ -27,6 +27,8 @@ Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, and ADR 0012 completely b
 - Keep the browser iframe mounted at its stable HLS URL across clips and LiveView updates. UI controls may pause or mute a local reader but never choose clips, replace the source, or reconnect the stream.
 - Describe now-playing metadata as the actor's source item rather than frame-exact browser playback because HLS buffering introduces client latency.
 - Distinguish clip transitions from home television tuning. A deliberate channel tune may hand one browser reader to another stable HLS URL, but it must not mutate either channel's actor, muxer, queue, or replay schedule. Include channel identity in metadata events so stale updates can be rejected after tuning.
+- Identify the current message-media item in sanitized viewer state and include its aggregate unique reaction totals. Resolve a viewer's own vote separately; never expose the anonymous visitor identifier used by the persistence constraint.
+- Keep reactions attached to media across live delivery and historical replay. Reaction mutations must validate the visible current media but must never influence actors, muxers, cursors, replay generations, or clip selection.
 
 ## Keep media safe and operable
 
