@@ -266,6 +266,10 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
     )
   end
 
+  defp webrtc_player_path(channel) do
+    "/media/webrtc/channels/#{channel.slug}/?controls=false&muted=true&autoplay=true&playsinline=true&disablepictureinpicture=true"
+  end
+
   defp same_channel?(nil, nil), do: true
   defp same_channel?(%Channel{id: id}, %Channel{id: id}), do: true
   defp same_channel?(_current, _channel), do: false
@@ -310,19 +314,33 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
                 class="relative aspect-video overflow-hidden rounded-[1.7rem] border-4 border-black bg-black shadow-[inset_0_0_45px_rgba(0,0,0,.9)] lg:rounded-[2.4rem] lg:border-[6px]"
               >
                 <%= if @selected_channel && @media_enabled && !@tuning? do %>
-                  <iframe
+                  <div
                     id={"home-tv-player-#{@selected_channel.id}"}
                     phx-hook="BroadcastPlayer"
+                    phx-update="ignore"
                     data-play-control="#tv-play-toggle"
                     data-mute-control="#tv-mute-toggle"
                     data-fullscreen-control="#tv-fullscreen-toggle"
                     data-fullscreen-target="#home-tv-screen"
-                    src={@hls_path}
-                    title={"Live television channel #{@selected_channel.name}"}
-                    class="absolute inset-0 size-full border-0 bg-black"
-                    allow="autoplay; fullscreen"
-                    allowfullscreen
-                  ></iframe>
+                    class="absolute inset-0"
+                  >
+                    <iframe
+                      data-transport="hls"
+                      src={@hls_path}
+                      title={"HLS fallback for #{@selected_channel.name}"}
+                      class="absolute inset-0 size-full border-0 bg-black opacity-0 transition-opacity duration-150"
+                      allow="autoplay; fullscreen"
+                      allowfullscreen
+                    ></iframe>
+                    <iframe
+                      data-transport="webrtc"
+                      src={webrtc_player_path(@selected_channel)}
+                      title={"WebRTC live channel #{@selected_channel.name}"}
+                      class="absolute inset-0 size-full border-0 bg-black transition-opacity duration-150"
+                      allow="autoplay; fullscreen"
+                      allowfullscreen
+                    ></iframe>
+                  </div>
                 <% else %>
                   <div
                     id="tv-no-signal"

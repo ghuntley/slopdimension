@@ -8,6 +8,7 @@ defmodule SlopDimension.Media do
     ChannelActor,
     ChannelStream,
     EncodeWorker,
+    FeedRenderer,
     MediaReaction,
     MessageMedia,
     Storage
@@ -331,7 +332,9 @@ defmodule SlopDimension.Media do
 
   def encode_message(message_id, attempt) do
     media = Repo.get_by!(MessageMedia, message_id: message_id)
-    message = Message |> Repo.get!(message_id) |> Repo.preload(:channel)
+
+    message =
+      Message |> Repo.get!(message_id) |> Repo.preload([:channel, feed_item: :feed_source])
 
     cond do
       media.state in ["ready", "hidden"] and media.encoding_version >= @encoding_version and
@@ -383,7 +386,12 @@ defmodule SlopDimension.Media do
     try do
       File.write!(text_path, text)
 
-      case run_ffmpeg(text_path, temp, duration_ms(message.body)) do
+      result =
+        if message.feed_item,
+          do: FeedRenderer.render(message.feed_item, temp),
+          else: run_ffmpeg(text_path, temp, duration_ms(message.body))
+
+      case result do
         {_, 0} ->
           case probe_video(temp) do
             :ok -> finish_encode(media, temp, relative)

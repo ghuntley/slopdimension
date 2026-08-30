@@ -91,6 +91,17 @@ defmodule SlopDimension.MediaSystemTest do
     assert child_conn.status == 200
     assert child_conn.resp_body =~ "#EXT-X-PART"
 
+    webrtc_conn = Plug.Test.conn("GET", "/media/webrtc/channels/#{slug}/")
+
+    webrtc_conn =
+      SlopDimensionWeb.WebRTCProxyController.show(webrtc_conn, %{
+        "path" => ["channels", slug]
+      })
+
+    assert webrtc_conn.status == 200
+    assert webrtc_conn.resp_body =~ ~s(<video id="video")
+    assert webrtc_conn.resp_body =~ "reader.js"
+
     assert_receive {:media_publisher, ^publisher, {:clip_complete, ^second_ref}}, 10_000
     assert source_id(slug) == first_source_id
   end

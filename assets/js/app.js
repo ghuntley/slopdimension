@@ -82,6 +82,10 @@ const ChannelIntro = {
 const BroadcastPlayer = {
   mounted() {
     this.video = null
+    this.webrtcFrame = this.el.querySelector?.("[data-transport='webrtc']") || null
+    this.hlsFrame = this.el.querySelector?.("[data-transport='hls']") || null
+    this.forceHLS = new URLSearchParams(window.location.search).get("media_transport") === "hls"
+    this.activeFrame = this.webrtcFrame || this.hlsFrame || this.el
     this.fullscreenTarget = document.querySelector(this.el.dataset.fullscreenTarget) || this.el
 
     this.syncControls = () => {
@@ -109,9 +113,9 @@ const BroadcastPlayer = {
 
     }
 
-    this.connectVideo = () => {
+    this.connectVideo = (frame = this.activeFrame) => {
       try {
-        this.video = this.el.contentDocument?.querySelector("#video") || null
+        this.video = frame?.contentDocument?.querySelector("#video") || null
         if (!this.video) return
         this.video.addEventListener("play", this.syncControls)
         this.video.addEventListener("pause", this.syncControls)
@@ -120,6 +124,33 @@ const BroadcastPlayer = {
       } catch (_error) {
         this.video = null
       }
+    }
+
+    this.activate = (frame, transport) => {
+      if (!frame) return
+      this.activeFrame = frame
+      this.el.dataset.activeTransport = transport
+      if (this.webrtcFrame) this.webrtcFrame.classList.toggle("opacity-0", frame !== this.webrtcFrame)
+      if (this.hlsFrame) this.hlsFrame.classList.toggle("opacity-0", frame !== this.hlsFrame)
+      this.connectVideo(frame)
+    }
+
+    this.connectWebRTC = () => {
+      if (this.forceHLS) return
+      try {
+        const video = this.webrtcFrame?.contentDocument?.querySelector("#video")
+        if (!video) return
+        const promote = () => {
+          if (video.readyState >= 2 && video.srcObject) this.activate(this.webrtcFrame, "webrtc")
+        }
+        video.addEventListener("playing", promote, {once: true})
+        video.addEventListener("loadeddata", promote, {once: true})
+        promote()
+      } catch (_error) {}
+    }
+
+    this.fallbackToHLS = () => {
+      if (this.el.dataset.activeTransport !== "webrtc") this.activate(this.hlsFrame, "hls")
     }
 
     this.togglePlayback = () => {
@@ -142,17 +173,28 @@ const BroadcastPlayer = {
       } else if (this.fullscreenTarget.requestFullscreen) {
         this.fullscreenTarget.requestFullscreen()
       } else {
-        const video = this.el.contentDocument?.querySelector("#video")
+        const video = this.activeFrame?.contentDocument?.querySelector("#video")
         video?.webkitEnterFullscreen?.()
       }
     }
 
-    this.el.addEventListener("load", this.connectVideo)
+    this.webrtcFrame?.addEventListener("load", this.connectWebRTC)
+    this.hlsFrame?.addEventListener("load", () => {
+      if (this.el.dataset.activeTransport === "hls") this.connectVideo(this.hlsFrame)
+    })
     this.el.addEventListener("channel:toggle-playback", this.togglePlayback)
     this.el.addEventListener("channel:toggle-mute", this.toggleMute)
     this.el.addEventListener("channel:toggle-fullscreen", this.toggleFullscreen)
     document.addEventListener("fullscreenchange", this.syncControls)
-    this.connectVideo()
+    if (this.webrtcFrame && !this.forceHLS) {
+      this.el.dataset.activeTransport = "connecting"
+      this.webrtcTimer = window.setTimeout(this.fallbackToHLS, 2500)
+      this.connectWebRTC()
+    } else if (this.hlsFrame) {
+      this.activate(this.hlsFrame, "hls")
+    } else {
+      this.connectVideo()
+    }
   },
 
   destroyed() {
@@ -162,6 +204,7 @@ const BroadcastPlayer = {
       this.video.removeEventListener("volumechange", this.syncControls)
     }
     document.removeEventListener("fullscreenchange", this.syncControls)
+    window.clearTimeout(this.webrtcTimer)
   }
 }
 

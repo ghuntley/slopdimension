@@ -15,6 +15,7 @@ defmodule SlopDimension.Chat.Message do
 
     belongs_to :channel, Channel
     belongs_to :deleted_by, Admin
+    has_one :feed_item, SlopDimension.Feeds.Item
 
     timestamps(type: :utc_datetime, updated_at: false)
   end

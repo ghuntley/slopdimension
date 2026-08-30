@@ -1,7 +1,7 @@
 defmodule SlopDimensionWeb.AdminLive do
   use SlopDimensionWeb, :live_view
 
-  alias SlopDimension.{Accounts, Chat, Media, Moderation}
+  alias SlopDimension.{Accounts, Chat, Feeds, Media, Moderation}
   alias SlopDimensionWeb.Presence
 
   @impl true
@@ -169,6 +169,7 @@ defmodule SlopDimensionWeb.AdminLive do
     |> assign(:inference_form, to_form(%{"model" => inference.model}, as: :inference))
     |> assign(:media, Media.list_media())
     |> assign(:media_operations, Media.operations())
+    |> assign(:feed_status, Feeds.status())
     |> assign(:admin_form, to_form(%{"email" => "", "password" => ""}, as: "admin"))
   end
 
@@ -237,7 +238,7 @@ defmodule SlopDimensionWeb.AdminLive do
           <% :audit -> %>
             <.audit_panel events={@audit_events} filter={@audit_filter} />
           <% :media -> %>
-            <.media_panel media={@media} operations={@media_operations} />
+            <.media_panel media={@media} operations={@media_operations} feed_status={@feed_status} />
           <% :moderation -> %>
             <.moderation_panel
               operations={@moderation_operations}
@@ -790,10 +791,34 @@ defmodule SlopDimensionWeb.AdminLive do
 
   attr :media, :list, required: true
   attr :operations, :map, required: true
+  attr :feed_status, :map, required: true
 
   defp media_panel(assigns) do
     ~H"""
     <section id="admin-media" class="mt-8 space-y-3">
+      <div id="feed-health" class="grid gap-3 md:grid-cols-2">
+        <article
+          :for={source <- @feed_status}
+          id={"feed-health-#{source.key}"}
+          class="rounded-2xl border border-slate-800 bg-slate-900 p-5 text-sm text-slate-300"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <strong class="text-white">{source.name} feed</strong>
+            <span>{if source.configured, do: "Configured", else: "Awaiting bootstrap"}</span>
+          </div>
+          <p :if={source.configured} class="mt-2 text-slate-400">
+            Last success: {source.last_success_at || "—"} · Last error: {source.last_error_code ||
+              "—"}
+          </p>
+          <p :if={source.configured} class="mt-2 text-xs text-slate-500">
+            Accepted {Map.get(source.counts, "accepted", 0)} · Rejected {Map.get(
+              source.counts,
+              "rejected",
+              0
+            )} · Pending {Map.get(source.counts, "discovered", 0)}
+          </p>
+        </article>
+      </div>
       <div class="grid gap-3 sm:grid-cols-3">
         <.metric label="Ready clips" value={Map.get(@operations.states, "ready", 0)} />
         <.metric label="Failed clips" value={Map.get(@operations.states, "failed", 0)} />

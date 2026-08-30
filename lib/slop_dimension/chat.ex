@@ -86,6 +86,7 @@ defmodule SlopDimension.Chat do
     |> where([m], m.channel_id == ^channel_id)
     |> order_by([m], desc: m.inserted_at, desc: m.id)
     |> limit(^min(limit, @history_limit))
+    |> preload(:feed_item)
     |> Repo.all()
     |> Enum.reverse()
   end
@@ -96,6 +97,9 @@ defmodule SlopDimension.Chat do
 
   def create_message(channel, visitor_id, attrs),
     do: create_message(channel, visitor_id, nil, attrs)
+
+  def create_message(%Channel{posting_mode: "feed_only"}, _visitor_id, _ip_hash, _attrs),
+    do: {:error, :feed_only}
 
   def create_message(%Channel{archived_at: nil} = channel, visitor_id, ip_hash, attrs)
       when is_binary(visitor_id) do
@@ -164,6 +168,89 @@ defmodule SlopDimension.Chat do
     Media.broadcast_playback_snapshot(message.channel_id)
 
     :ok
+  end
+
+  def publish_feed_item(item, channel_id, attrs, %Classification{outcome: :rejected} = decision) do
+    now = DateTime.utc_now(:second)
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.insert(
+      :moderation_decision,
+      decision_changeset(channel_id, nil, attrs.content_fingerprint, decision, "feed")
+    )
+    |> Ecto.Multi.update(
+      :feed_item,
+      SlopDimension.Feeds.Item.changeset(
+        item,
+        Map.merge(attrs, %{status: "rejected", processed_at: now, attempts: item.attempts + 1})
+      )
+    )
+    |> Repo.transaction()
+    |> case do
+      {:ok, _} -> {:error, {:moderated, decision.category}}
+      {:error, _step, reason, _} -> {:error, reason}
+    end
+  end
+
+  def publish_feed_item(item, channel_id, attrs, %Classification{outcome: :allowed} = decision) do
+    now = DateTime.utc_now(:second)
+    fingerprint = attrs.content_fingerprint
+    body = feed_message_body(attrs)
+
+    message_changeset =
+      %Message{channel_id: channel_id, visitor_id: "system:#{attrs.publisher_key}"}
+      |> Message.changeset(%{nickname: attrs.publisher_name, body: body})
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:locked_item, fn repo, _ ->
+      case repo.one(
+             from i in SlopDimension.Feeds.Item,
+               where: i.id == ^item.id and i.status in ["discovered", "processing"],
+               lock: "FOR UPDATE"
+           ) do
+        nil -> {:error, :already_processed}
+        locked -> {:ok, locked}
+      end
+    end)
+    |> Ecto.Multi.insert(:message, message_changeset)
+    |> Media.enqueue_for_message(:message)
+    |> Ecto.Multi.insert(:moderation_decision, fn %{message: message} ->
+      decision_changeset(channel_id, message.id, fingerprint, decision, "feed")
+    end)
+    |> Ecto.Multi.update(:feed_item, fn %{locked_item: locked, message: message} ->
+      SlopDimension.Feeds.Item.changeset(
+        locked,
+        Map.merge(attrs, %{
+          message_id: message.id,
+          status: "accepted",
+          processed_at: now,
+          attempts: locked.attempts + 1,
+          last_error_code: nil
+        })
+      )
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{message: message, feed_item: feed_item}} ->
+        message = %{Repo.preload(message, :feed_item, force: true) | feed_item: feed_item}
+        broadcast_message(message)
+        {:ok, message}
+
+      {:error, :locked_item, :already_processed, _} ->
+        :ok
+
+      {:error, _step, reason, _} ->
+        {:error, reason}
+    end
+  end
+
+  defp feed_message_body(attrs) do
+    [attrs.headline, attrs.description, attrs.source_url]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("\n\n")
+    |> String.graphemes()
+    |> Enum.take(500)
+    |> Enum.join()
   end
 
   defp persist_approved(changeset, channel_id, fingerprint, decision, source) do

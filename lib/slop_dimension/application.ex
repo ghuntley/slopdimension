@@ -18,6 +18,7 @@ defmodule SlopDimension.Application do
       SlopDimension.Jido,
       SlopDimension.Media.StorageGuard,
       {Oban, Application.fetch_env!(:slop_dimension, Oban)},
+      SlopDimension.Feeds.Bootstrap,
       SlopDimension.Media.Supervisor,
       # Start a worker by calling: SlopDimension.Worker.start_link(arg)
       # {SlopDimension.Worker, arg},

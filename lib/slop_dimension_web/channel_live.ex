@@ -137,6 +137,9 @@ defmodule SlopDimensionWeb.ChannelLive do
       {:error, :archived} ->
         {:noreply, put_flash(socket, :error, "This channel is archived.")}
 
+      {:error, :feed_only} ->
+        {:noreply, put_flash(socket, :error, "This channel is published from its news feed.")}
+
       {:error, :banned} ->
         {:noreply, put_flash(socket, :error, "You are banned from posting.")}
 
@@ -273,19 +276,32 @@ defmodule SlopDimensionWeb.ChannelLive do
         class="relative isolate h-dvh overflow-hidden bg-[#17131d]"
       >
         <div id="channel-media" class="absolute inset-0 overflow-hidden bg-[#17131d]">
-          <iframe
+          <div
             :if={@media_enabled}
             id="channel-media-player"
             phx-hook="BroadcastPlayer"
             phx-update="ignore"
             data-fullscreen-control="#player-fullscreen-toggle"
             data-fullscreen-target="#channel-media"
-            src={@hls_path <> "?controls=false&muted=true&autoplay=true&playsinline=true&disablepictureinpicture=true"}
-            title={"Continuous live video feed for #{@channel.name}"}
-            class="channel-stage-player absolute left-1/2 top-1/2 max-w-none -translate-x-1/2 -translate-y-1/2 border-0 bg-black"
-            allow="autoplay; fullscreen"
-            allowfullscreen
-          ></iframe>
+            class="absolute inset-0"
+          >
+            <iframe
+              data-transport="hls"
+              src={@hls_path <> "?controls=false&muted=true&autoplay=true&playsinline=true&disablepictureinpicture=true"}
+              title={"HLS fallback video feed for #{@channel.name}"}
+              class="channel-stage-player absolute left-1/2 top-1/2 max-w-none -translate-x-1/2 -translate-y-1/2 border-0 bg-black opacity-0 transition-opacity duration-150"
+              allow="autoplay; fullscreen"
+              allowfullscreen
+            ></iframe>
+            <iframe
+              data-transport="webrtc"
+              src={"/media/webrtc/channels/#{@channel.slug}/?controls=false&muted=true&autoplay=true&playsinline=true&disablepictureinpicture=true"}
+              title={"WebRTC live video feed for #{@channel.name}"}
+              class="channel-stage-player absolute left-1/2 top-1/2 max-w-none -translate-x-1/2 -translate-y-1/2 border-0 bg-black transition-opacity duration-150"
+              allow="autoplay; fullscreen"
+              allowfullscreen
+            ></iframe>
+          </div>
           <div
             :if={!@media_enabled}
             id="media-unavailable-state"
@@ -643,6 +659,14 @@ defmodule SlopDimensionWeb.ChannelLive do
                   <p class="mt-1 whitespace-pre-wrap break-words text-sm font-medium leading-5">
                     {message.body}
                   </p>
+                  <.link
+                    :if={feed_source_url(message)}
+                    id={"feed-source-#{message.id}"}
+                    href={feed_source_url(message)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="mt-2 inline-flex text-xs font-black underline decoration-2 underline-offset-2"
+                  >Read the original source</.link>
                 <% end %>
               </article>
             </div>
@@ -690,9 +714,17 @@ defmodule SlopDimensionWeb.ChannelLive do
           >
             <strong>Channel archived.</strong> History remains visible.
           </div>
+          <div
+            :if={@channel.posting_mode == "feed_only" and is_nil(@channel.archived_at)}
+            id="feed-only-state"
+            class="shrink-0 border-t-2 border-black bg-[#c9f3d1] px-4 py-3 text-sm font-semibold"
+          >
+            <strong>Automated feed.</strong>
+            New {@channel.name} items are checked for family safety and turned into videos automatically.
+          </div>
 
           <.form
-            :if={is_nil(@ban) and is_nil(@channel.archived_at)}
+            :if={is_nil(@ban) and is_nil(@channel.archived_at) and @channel.posting_mode == "chat"}
             for={@message_form}
             id="message-form"
             phx-change="validate"
@@ -730,6 +762,9 @@ defmodule SlopDimensionWeb.ChannelLive do
 
   defp format_expiry(nil), do: "further notice"
   defp format_expiry(datetime), do: Calendar.strftime(datetime, "%Y-%m-%d %H:%M UTC")
+
+  defp feed_source_url(%{feed_item: %SlopDimension.Feeds.Item{source_url: url}}), do: url
+  defp feed_source_url(_message), do: nil
 
   defp participant_names(presence) do
     presence

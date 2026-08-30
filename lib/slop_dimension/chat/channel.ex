@@ -10,12 +10,23 @@ defmodule SlopDimension.Chat.Channel do
     field :slug, :string
     field :topic, :string
     field :archived_at, :utc_datetime
+    field :system_key, :string
+    field :posting_mode, :string, default: "chat"
 
     belongs_to :archived_by, Admin
     belongs_to :created_by_user, SlopDimension.Accounts.User
     has_many :messages, Message
 
     timestamps(type: :utc_datetime)
+  end
+
+  def system_changeset(channel, attrs) do
+    channel
+    |> cast(attrs, [:name, :slug, :topic, :system_key, :posting_mode])
+    |> validate_required([:name, :slug, :system_key, :posting_mode])
+    |> validate_inclusion(:posting_mode, ["chat", "feed_only"])
+    |> unique_constraint(:slug)
+    |> unique_constraint(:system_key)
   end
 
   def changeset(channel, attrs) do

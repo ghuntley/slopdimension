@@ -20,3 +20,6 @@ Architecture Decision Records (ADRs) capture durable technical decisions for Slo
 | [0014](0014-gate-chat-admission-with-supervised-jido-classification.md) | Accepted | Gate chat admission with supervised Jido classification |
 | [0015](0015-use-passwordless-accounts-to-claim-anonymous-identities.md) | Accepted | Use passwordless accounts to claim anonymous identities |
 | [0016](0016-use-codex-subscription-for-moderation-inference.md) | Accepted | Use an encrypted Codex subscription for moderation inference |
+| [0017](0017-ingest-family-safe-rss-stories-as-channel-video.md) | Accepted | Ingest family-safe RSS stories as channel video |
+| [0018](0018-use-webrtc-first-playback-with-hls-fallback.md) | Accepted | Use WebRTC-first playback with HLS fallback |
+| [0019](0019-use-source-adapters-for-default-feed-channels.md) | Accepted | Use source adapters for default feed channels |

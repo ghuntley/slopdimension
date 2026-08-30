@@ -1,11 +1,11 @@
 ---
 name: slopdimension-media-streaming
-description: Implement or review SlopDimension message-video encoding, channel actors, MediaMTX RTSP/HLS feeds, media archives, delivery recovery, or media operations.
+description: Implement or review SlopDimension message-video encoding, channel actors, MediaMTX RTSP/WebRTC/HLS feeds, media archives, delivery recovery, or media operations.
 ---
 
 # SlopDimension Media Streaming
 
-Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 completely before changing media behavior. Read ADR 0014 when work can create message media or encoding jobs and ADR 0015 when account login can merge reaction identities. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access, deletion behavior, anonymous reactions, or classified content changes.
+Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, ADR 0013, and ADR 0018 completely before changing media behavior. Read ADR 0014 when work can create message media or encoding jobs and ADR 0015 when account login can merge reaction identities. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access, deletion behavior, anonymous reactions, or classified content changes.
 
 ## Preserve durable ordering
 
@@ -25,8 +25,10 @@ Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 co
 - Let the channel actor remain the sole writer of current playback transitions. Hydrate public state from PostgreSQL and use channel-isolated PubSub snapshots for connected readers.
 - Public snapshots contain only display-safe message fields, playback kind and timing, a bounded new-submission queue, and coarse encoding status. Never expose visitor identifiers, archive paths, internal errors, credentials, or process handles.
 - Treat viewer snapshots as replacement state. New-submission queues follow the durable delivery cursor; do not reserve randomized historical choices for presentation.
-- Keep the browser iframe mounted at its stable HLS URL across clips and LiveView updates. UI controls may pause or mute a local reader but never choose clips, replace the source, or reconnect the stream.
-- Describe now-playing metadata as the actor's source item rather than frame-exact browser playback because HLS buffering introduces client latency.
+- Keep browser readers mounted at stable WebRTC and HLS URLs across clips and LiveView updates. Prefer a live WebRTC reader, load warmed low-latency HLS concurrently, and reveal HLS when ICE or WebRTC startup fails. UI controls act on the active local reader but never choose clips or reconnect the channel source.
+- Treat WHEP signaling and ICE media reachability as separate boundaries. A same-origin HTTP proxy can carry WHEP requests but cannot substitute for reachable UDP/TCP ICE candidates or TURN. Preserve HLS fallback whenever WebRTC is enabled.
+- Validate proxied WebRTC paths against a public channel and a strict path-component allowlist. Forward only required WHEP headers, rewrite session `Location` headers to the public origin, and never forward publisher credentials.
+- Describe now-playing metadata as the actor's source item rather than frame-exact browser playback because WebRTC and HLS readers have different client latency.
 - Distinguish clip transitions from home television tuning. A deliberate channel tune may hand one browser reader to another stable HLS URL, but it must not mutate either channel's actor, muxer, queue, or replay schedule. Include channel identity in metadata events so stale updates can be rejected after tuning.
 - Identify the current message-media item in sanitized viewer state and include its aggregate unique reaction totals. Resolve a viewer's own vote separately; never expose the anonymous visitor identifier used by the persistence constraint.
 - Keep reactions attached to media across live delivery and historical replay. Reaction mutations must validate the visible current media but must never influence actors, muxers, cursors, replay generations, or clip selection.
@@ -43,4 +45,4 @@ Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 co
 
 ## Verify deterministic boundaries
 
-Use StreamData for duration bounds, safe path construction, wrapping determinism, ordered cursor reduction, replay-generation invariants, and pure media state transitions. Use examples for Oban transactions, randomized full-cycle coverage, live-over-replay priority, filesystem publication, admin authorization, process recovery, RTSP publication, HLS playback, and moderation interruption. Tag tests that require FFmpeg or MediaMTX.
+Use StreamData for duration bounds, safe path construction, wrapping determinism, ordered cursor reduction, replay-generation invariants, and pure media state transitions. Use examples for Oban transactions, randomized full-cycle coverage, live-over-replay priority, filesystem publication, admin authorization, process recovery, RTSP publication, WebRTC-first selection, HLS fallback, and moderation interruption. Browser validation must prove that WebRTC has a live `MediaStream` and that forced HLS reaches a playable state. Tag tests that require FFmpeg or MediaMTX.

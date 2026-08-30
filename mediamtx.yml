@@ -8,9 +8,18 @@ rtspAddress: :8554
 rtspTransports: [tcp]
 hls: true
 hlsAddress: :8888
+hlsAlwaysRemux: true
 hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 100ms
 rtmp: false
-webrtc: false
+webrtc: true
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcICEServers2:
+  - url: stun:stun.l.google.com:19302
 srt: false
 authInternalUsers:
   - user: encoder

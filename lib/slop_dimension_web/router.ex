@@ -25,12 +25,22 @@ defmodule SlopDimensionWeb.Router do
     plug :put_secure_browser_headers
   end
 
+  pipeline :webrtc_media do
+    plug :put_secure_browser_headers
+  end
+
   scope "/", SlopDimensionWeb do
     pipe_through [:browser, :require_authenticated_user]
 
     live_session :user_required, on_mount: [{SlopDimensionWeb.UserLiveAuth, :require_user}] do
       live "/channels/new", ChannelNewLive, :new
     end
+  end
+
+  scope "/", SlopDimensionWeb do
+    pipe_through :webrtc_media
+
+    match :*, "/media/webrtc/*path", WebRTCProxyController, :show
   end
 
   scope "/", SlopDimensionWeb do

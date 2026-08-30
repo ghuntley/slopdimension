@@ -27,6 +27,7 @@ config :slop_dimension, SlopDimensionWeb.Endpoint,
 config :slop_dimension, Oban, testing: :manual
 
 config :slop_dimension,
+  feeds_enabled: false,
   media_archive_root: Path.join(System.tmp_dir!(), "slop_dimension_test_media"),
   moderation_classifier: SlopDimension.TestContentClassifier,
   moderation_llm_client: SlopDimension.TestLLMClient,

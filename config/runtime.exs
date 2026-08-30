@@ -34,6 +34,9 @@ media_coordinator_enabled =
 moderation_worker_enabled =
   System.get_env("MODERATION_WORKER_ENABLED", to_string(config_env() != :test)) in ~w(true 1)
 
+feeds_enabled = System.get_env("FEEDS_ENABLED", to_string(config_env() != :test)) in ~w(true 1)
+config :slop_dimension, feeds_enabled: feeds_enabled
+
 moderation_pool_size = String.to_integer(System.get_env("MODERATION_POOL_SIZE", "4"))
 moderation_pool_overflow = String.to_integer(System.get_env("MODERATION_POOL_OVERFLOW", "4"))
 
@@ -84,6 +87,9 @@ oban_queues =
       else: queues
   end)
   |> then(fn queues ->
+    if feeds_enabled, do: Keyword.put(queues, :feeds, 1), else: queues
+  end)
+  |> then(fn queues ->
     if moderation_worker_enabled,
       do:
         Keyword.put(
@@ -94,12 +100,15 @@ oban_queues =
       else: queues
   end)
 
-oban_plugins =
+cron = []
+
+cron =
   if moderation_worker_enabled,
-    do: [
-      {Oban.Plugins.Cron, crontab: [{"* * * * *", SlopDimension.Moderation.PendingExpiryWorker}]}
-    ],
-    else: []
+    do: [{"* * * * *", SlopDimension.Moderation.PendingExpiryWorker} | cron],
+    else: cron
+
+cron = if feeds_enabled, do: [{"*/5 * * * *", SlopDimension.Feeds.PollWorker} | cron], else: cron
+oban_plugins = if cron == [], do: [], else: [{Oban.Plugins.Cron, crontab: cron}]
 
 config :slop_dimension, Oban,
   queues: if(oban_queues == [], do: false, else: oban_queues),

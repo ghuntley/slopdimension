@@ -5,6 +5,14 @@ defmodule SlopDimensionWeb.ChatLiveTest do
 
   alias SlopDimension.Chat
 
+  test "feed-only channel shows a read-only state without a composer", %{conn: conn} do
+    {:ok, source} = SlopDimension.Feeds.ensure_default_source()
+    channel = Chat.get_channel!(source.channel_id)
+    {:ok, view, _html} = live(conn, ~p"/channels/#{channel.slug}")
+    assert has_element?(view, "#feed-only-state")
+    refute has_element?(view, "#message-form")
+  end
+
   test "only a verified user can create and enter a channel", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, "#channel-create-link[href='/account']")
@@ -404,7 +412,18 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     assert has_element?(view, "#message-form")
     assert has_element?(view, "#message_body")
     assert has_element?(view, "label[for=message_body]", "Message as Known Guest")
-    assert has_element?(view, "#channel-media-player[src*='controls=false']")
+    assert has_element?(view, "#channel-media-player[data-fullscreen-target='#channel-media']")
+
+    assert has_element?(
+             view,
+             "#channel-media-player iframe[data-transport=webrtc][src*='controls=false']"
+           )
+
+    assert has_element?(
+             view,
+             "#channel-media-player iframe[data-transport=hls][src*='controls=false']"
+           )
+
     assert has_element?(view, "#channel-stage")
     assert has_element?(view, "#channel-stage[phx-hook=ChannelIntro]")
     assert has_element?(view, "#channel-intro[data-intro-visible=true]")
