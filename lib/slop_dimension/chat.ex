@@ -10,8 +10,25 @@ defmodule SlopDimension.Chat do
   def list_channels do
     Channel
     |> where([c], is_nil(c.archived_at))
-    |> order_by([c], asc: c.name)
+    |> order_by([c], asc: c.name, asc: c.id)
     |> Repo.all()
+  end
+
+  def next_public_channel(%Channel{} = channel, direction)
+      when direction in [:next, :previous] do
+    channels = list_channels()
+
+    case Enum.find_index(channels, &(&1.id == channel.id)) do
+      nil -> adjacent_to_archived(channels, channel, direction)
+      index -> Enum.at(channels, wrapped_index(index, length(channels), direction))
+    end
+  end
+
+  def public_channel_number(%Channel{id: channel_id}) do
+    case Enum.find_index(list_channels(), &(&1.id == channel_id)) do
+      nil -> nil
+      index -> index + 1
+    end
   end
 
   def list_all_channels do
@@ -105,6 +122,8 @@ defmodule SlopDimension.Chat do
       {:message_created, message}
     )
 
+    Media.broadcast_playback_snapshot(message.channel_id)
+
     :ok
   end
 
@@ -113,4 +132,23 @@ defmodule SlopDimension.Chat do
   end
 
   defp normalize_ip_hash(_value), do: nil
+
+  defp wrapped_index(_index, 0, _direction), do: nil
+  defp wrapped_index(index, length, :next), do: rem(index + 1, length)
+  defp wrapped_index(index, length, :previous), do: rem(index - 1 + length, length)
+
+  defp adjacent_to_archived([], _channel, _direction), do: nil
+
+  defp adjacent_to_archived(channels, channel, :next) do
+    Enum.find(channels, &(channel_order(&1) > channel_order(channel))) || hd(channels)
+  end
+
+  defp adjacent_to_archived(channels, channel, :previous) do
+    channels
+    |> Enum.reverse()
+    |> Enum.find(&(channel_order(&1) < channel_order(channel)))
+    |> then(&(&1 || List.last(channels)))
+  end
+
+  defp channel_order(channel), do: {String.downcase(channel.name), channel.id}
 end

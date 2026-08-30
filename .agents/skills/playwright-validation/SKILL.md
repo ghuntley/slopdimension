@@ -19,6 +19,8 @@ Use a fresh browser context by default so anonymous/session behavior is realisti
 
 For responsive work, run separate plans at the important viewport widths. For realtime work, use a purpose-built Playwright test when multiple simultaneous pages are required; keep it temporary unless the browser test provides durable regression value beyond the project’s integration suite.
 
+Use `hover` steps for hover-revealed controls and assert both the resting and revealed states; do not substitute a screenshot for the interaction.
+
 Use a step's `frame` selector for embedded applications. For media or other time-based state, capture a browser expression, wait a bounded interval, and compare the later value to the capture. Capture and compare navigation counts when the acceptance criterion forbids reloads.
 
 Report the exercised URL, observable assertions, browser/page errors, and artifact paths. A screenshot alone is not evidence that an interaction worked.

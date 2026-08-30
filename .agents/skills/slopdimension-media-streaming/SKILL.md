@@ -5,7 +5,7 @@ description: Implement or review SlopDimension message-video encoding, channel a
 
 # SlopDimension Media Streaming
 
-Read ADR 0007, ADR 0008, ADR 0009, and ADR 0010 completely before changing media behavior. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access or deletion behavior changes.
+Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, and ADR 0012 completely before changing media behavior. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access or deletion behavior changes.
 
 ## Preserve durable ordering
 
@@ -18,6 +18,15 @@ Read ADR 0007, ADR 0008, ADR 0009, and ADR 0010 completely before changing media
 - Expect at-least-once playback after crashes. Do not claim exact-once delivery.
 - Keep historical replay state separate from the live-delivery cursor. Drain live clips first, then select only ready, visible, already-delivered media from the same channel.
 - Persist full-catalog shuffle generations and random ranks. Do not repeat eligible history before a cycle completes, and put newly delivered live clips into the following replay cycle.
+
+## Expose viewer state without controlling playback
+
+- Let the channel actor remain the sole writer of current playback transitions. Hydrate public state from PostgreSQL and use channel-isolated PubSub snapshots for connected readers.
+- Public snapshots contain only display-safe message fields, playback kind and timing, a bounded new-submission queue, and coarse encoding status. Never expose visitor identifiers, archive paths, internal errors, credentials, or process handles.
+- Treat viewer snapshots as replacement state. New-submission queues follow the durable delivery cursor; do not reserve randomized historical choices for presentation.
+- Keep the browser iframe mounted at its stable HLS URL across clips and LiveView updates. UI controls may pause or mute a local reader but never choose clips, replace the source, or reconnect the stream.
+- Describe now-playing metadata as the actor's source item rather than frame-exact browser playback because HLS buffering introduces client latency.
+- Distinguish clip transitions from home television tuning. A deliberate channel tune may hand one browser reader to another stable HLS URL, but it must not mutate either channel's actor, muxer, queue, or replay schedule. Include channel identity in metadata events so stale updates can be rejected after tuning.
 
 ## Keep media safe and operable
 

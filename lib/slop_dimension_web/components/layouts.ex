@@ -31,37 +31,45 @@ defmodule SlopDimensionWeb.Layouts do
     default: nil,
     doc: "the current [scope](https://phoenix.hexdocs.pm/scopes.html)"
 
+  attr :variant, :atom, default: :standard, values: [:standard, :immersive]
+
   slot :inner_block, required: true
 
   def app(assigns) do
     ~H"""
-    <header class="border-b border-slate-800/80 bg-slate-950/80 px-4 backdrop-blur sm:px-6 lg:px-8">
-      <div class="mx-auto flex h-16 max-w-7xl items-center justify-between">
-        <a href="/" class="flex items-center gap-3 font-black tracking-tight text-white">
-          <span class="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-cyan-300 to-violet-500 text-slate-950">SD</span>
-          <span>SlopDimension</span>
-        </a>
-        <div class="flex items-center gap-3">
-          <.link
-            :if={@current_scope && @current_scope.admin}
-            href={~p"/admin"}
-            class="text-sm font-semibold text-cyan-300"
-          >Control room</.link>
-          <.link
-            :if={is_nil(@current_scope)}
-            href={~p"/admin/login"}
-            class="text-xs text-slate-600 transition hover:text-slate-400"
-          >Admin</.link>
-          <.theme_toggle />
-        </div>
-      </div>
-    </header>
-
-    <main class="min-h-[calc(100vh-4rem)] bg-slate-950 px-4 py-12 text-slate-100 sm:px-6 lg:px-8">
-      <div class="mx-auto max-w-7xl">
+    <%= if @variant == :immersive do %>
+      <main class="h-dvh overflow-hidden bg-slate-950 text-slate-100">
         {render_slot(@inner_block)}
-      </div>
-    </main>
+      </main>
+    <% else %>
+      <header class="border-b border-slate-800/80 bg-slate-950/80 px-4 backdrop-blur sm:px-6 lg:px-8">
+        <div class="mx-auto flex h-16 max-w-7xl items-center justify-between">
+          <a href="/" class="flex items-center gap-3 font-black tracking-tight text-white">
+            <span class="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-cyan-300 to-violet-500 text-slate-950">SD</span>
+            <span>SlopDimension</span>
+          </a>
+          <div class="flex items-center gap-3">
+            <.link
+              :if={@current_scope && @current_scope.admin}
+              href={~p"/admin"}
+              class="text-sm font-semibold text-cyan-300"
+            >Control room</.link>
+            <.link
+              :if={is_nil(@current_scope)}
+              href={~p"/admin/login"}
+              class="text-xs text-slate-600 transition hover:text-slate-400"
+            >Admin</.link>
+            <.theme_toggle />
+          </div>
+        </div>
+      </header>
+
+      <main class="min-h-[calc(100vh-4rem)] bg-slate-950 px-4 py-12 text-slate-100 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-7xl">
+          {render_slot(@inner_block)}
+        </div>
+      </main>
+    <% end %>
 
     <.flash_group flash={@flash} />
     """

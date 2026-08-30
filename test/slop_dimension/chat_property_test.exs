@@ -25,6 +25,36 @@ defmodule SlopDimension.ChatPropertyTest do
     end
   end
 
+  test "public television order wraps and excludes archived channels" do
+    {:ok, alpha} = Chat.create_channel(%{name: "Alpha tuner"})
+    {:ok, beta} = Chat.create_channel(%{name: "Beta tuner"})
+    {:ok, _gamma} = Chat.create_channel(%{name: "Gamma tuner"})
+
+    channels = Chat.list_channels()
+    alpha_index = Enum.find_index(channels, &(&1.id == alpha.id))
+    next = Enum.at(channels, rem(alpha_index + 1, length(channels)))
+    previous = Enum.at(channels, rem(alpha_index - 1 + length(channels), length(channels)))
+
+    assert Chat.next_public_channel(alpha, :next).id == next.id
+    assert Chat.next_public_channel(alpha, :previous).id == previous.id
+    assert Chat.next_public_channel(previous, :next).id == alpha.id
+    assert Chat.public_channel_number(beta) == Enum.find_index(channels, &(&1.id == beta.id)) + 1
+
+    beta
+    |> Ecto.Changeset.change(archived_at: DateTime.utc_now(:second))
+    |> SlopDimension.Repo.update!()
+
+    public_channels = Chat.list_channels()
+    next_after_alpha = Chat.next_public_channel(alpha, :next)
+
+    assert next_after_alpha.id ==
+             Enum.at(public_channels, rem(alpha_index + 1, length(public_channels))).id
+
+    refute next_after_alpha.id == beta.id
+    refute Chat.next_public_channel(beta, :next).id == beta.id
+    assert is_nil(Chat.public_channel_number(beta))
+  end
+
   property "recent history returns only the newest 100 in stable order" do
     check all(total <- integer(101..120), max_runs: 25) do
       {:ok, channel} =

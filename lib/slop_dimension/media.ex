@@ -9,6 +9,7 @@ defmodule SlopDimension.Media do
   @width 1280
   @height 720
   @encoding_version 2
+  @viewer_queue_limit 100
 
   def enabled?, do: Application.get_env(:slop_dimension, :media_enabled, false)
   def encoder_enabled?, do: Application.get_env(:slop_dimension, :media_encoder_enabled, false)
@@ -19,6 +20,80 @@ defmodule SlopDimension.Media do
   def storage_required?, do: encoder_enabled?() or coordinator_enabled?()
   def encoding_version, do: @encoding_version
   def topic(channel_id), do: "media:#{channel_id}"
+  def playback_topic(channel_id), do: "media_playback:#{channel_id}"
+
+  def playback_snapshot(channel_id) do
+    stream = ensure_stream(channel_id)
+
+    queue_query =
+      MessageMedia
+      |> join(:inner, [media], message in assoc(media, :message))
+      |> where([media, message], media.channel_id == ^channel_id and is_nil(message.deleted_at))
+      |> where([media, _message], media.state != "hidden")
+      |> pending_after_cursor(stream)
+      |> exclude_current(stream.current_message_id)
+
+    queue_count = Repo.aggregate(queue_query, :count, :id)
+
+    queue =
+      queue_query
+      |> order_by([_media, message], asc: message.inserted_at, asc: message.id)
+      |> limit(^@viewer_queue_limit)
+      |> select([media, message], {message, media.state})
+      |> Repo.all()
+      |> Enum.map(fn {message, state} -> public_queue_item(message, state) end)
+
+    %{
+      now_playing: public_now_playing(stream),
+      playback_kind: stream.current_playback_kind || "idle",
+      queue: queue,
+      queue_count: queue_count
+    }
+  end
+
+  def broadcast_playback_snapshot(channel_id) do
+    snapshot = playback_snapshot(channel_id)
+
+    Phoenix.PubSub.broadcast(
+      SlopDimension.PubSub,
+      playback_topic(channel_id),
+      {:playback_snapshot, channel_id, snapshot}
+    )
+
+    :ok
+  end
+
+  def mark_playing(channel_id, kind, %MessageMedia{} = media, duration_ms)
+      when kind in [:live, :history] do
+    update_playback(channel_id, %{
+      state: "publishing",
+      last_error: nil,
+      current_message_id: media.message_id,
+      current_playback_kind: Atom.to_string(kind),
+      current_started_at: DateTime.utc_now(:second),
+      current_duration_ms: duration_ms
+    })
+  end
+
+  def mark_playing(channel_id, :idle, nil, duration_ms) do
+    update_playback(channel_id, %{
+      state: "idle",
+      last_error: nil,
+      current_message_id: nil,
+      current_playback_kind: "idle",
+      current_started_at: DateTime.utc_now(:second),
+      current_duration_ms: duration_ms
+    })
+  end
+
+  def clear_playback(channel_id) do
+    update_playback(channel_id, %{
+      current_message_id: nil,
+      current_playback_kind: nil,
+      current_started_at: nil,
+      current_duration_ms: nil
+    })
+  end
 
   def duration_ms(body) when is_binary(body) do
     body
@@ -391,6 +466,8 @@ defmodule SlopDimension.Media do
         topic(media.channel_id),
         {:media_ready, updated}
       )
+
+      broadcast_playback_snapshot(media.channel_id)
     end
 
     :ok
@@ -420,6 +497,8 @@ defmodule SlopDimension.Media do
         {:media_ready, updated}
       )
 
+      broadcast_playback_snapshot(media.channel_id)
+
       :ok
     else
       {:error, error}
@@ -446,6 +525,8 @@ defmodule SlopDimension.Media do
       topic(media.channel_id),
       {:media_hidden, media}
     )
+
+    broadcast_playback_snapshot(media.channel_id)
   end
 
   def next_for_delivery(channel_id) do
@@ -524,10 +605,15 @@ defmodule SlopDimension.Media do
         last_delivered_message_id: cursor_id,
         state: "idle",
         last_error: nil,
-        last_heartbeat_at: DateTime.utc_now(:second)
+        last_heartbeat_at: DateTime.utc_now(:second),
+        current_message_id: nil,
+        current_playback_kind: nil,
+        current_started_at: nil,
+        current_duration_ms: nil
       })
       |> Repo.update!()
     end)
+    |> broadcast_after_transaction(channel_id)
   end
 
   def next_for_replay(channel_id) do
@@ -585,10 +671,15 @@ defmodule SlopDimension.Media do
         last_replayed_message_id: media.message_id,
         state: "idle",
         last_error: nil,
-        last_heartbeat_at: DateTime.utc_now(:second)
+        last_heartbeat_at: DateTime.utc_now(:second),
+        current_message_id: nil,
+        current_playback_kind: nil,
+        current_started_at: nil,
+        current_duration_ms: nil
       })
       |> Repo.update!()
     end)
+    |> broadcast_after_transaction(channel_id)
   end
 
   def defer_replay(channel_id, media_id, replay_cycle, error) do
@@ -661,7 +752,22 @@ defmodule SlopDimension.Media do
 
   def mark_publishing(channel_id), do: update_stream(channel_id, "publishing", nil)
   def mark_idle(channel_id), do: update_stream(channel_id, "idle", nil)
-  def mark_stream_error(channel_id, error), do: update_stream(channel_id, "error", error)
+
+  def mark_stream_error(channel_id, error) do
+    channel_id
+    |> ensure_stream()
+    |> ChannelStream.changeset(%{
+      state: "error",
+      last_error: error,
+      last_heartbeat_at: DateTime.utc_now(:second),
+      current_message_id: nil,
+      current_playback_kind: nil,
+      current_started_at: nil,
+      current_duration_ms: nil
+    })
+    |> Repo.update()
+    |> broadcast_after_update(channel_id)
+  end
 
   defp update_stream(channel_id, state, error) do
     ensure_stream(channel_id)
@@ -672,6 +778,87 @@ defmodule SlopDimension.Media do
     })
     |> Repo.update()
   end
+
+  defp update_playback(channel_id, attrs) do
+    result =
+      channel_id
+      |> ensure_stream()
+      |> ChannelStream.changeset(Map.put(attrs, :last_heartbeat_at, DateTime.utc_now(:second)))
+      |> Repo.update()
+
+    broadcast_after_update(result, channel_id)
+  end
+
+  defp broadcast_after_transaction({:ok, _value} = result, channel_id) do
+    broadcast_playback_snapshot(channel_id)
+    result
+  end
+
+  defp broadcast_after_transaction(result, _channel_id), do: result
+
+  defp broadcast_after_update({:ok, _value} = result, channel_id) do
+    broadcast_playback_snapshot(channel_id)
+    result
+  end
+
+  defp broadcast_after_update(result, _channel_id), do: result
+
+  defp pending_after_cursor(query, %{last_delivered_message_id: nil}), do: query
+
+  defp pending_after_cursor(query, stream) do
+    cursor = Repo.get!(Message, stream.last_delivered_message_id)
+
+    where(
+      query,
+      [_media, message],
+      message.inserted_at > ^cursor.inserted_at or
+        (message.inserted_at == ^cursor.inserted_at and message.id > ^cursor.id)
+    )
+  end
+
+  defp exclude_current(query, nil), do: query
+
+  defp exclude_current(query, message_id),
+    do: where(query, [media, _message], media.message_id != ^message_id)
+
+  defp public_now_playing(%ChannelStream{current_message_id: nil}), do: nil
+
+  defp public_now_playing(stream) do
+    case Message
+         |> where(
+           [message],
+           message.id == ^stream.current_message_id and is_nil(message.deleted_at)
+         )
+         |> Repo.one() do
+      nil ->
+        nil
+
+      message ->
+        %{
+          id: message.id,
+          nickname: message.nickname,
+          body: message.body,
+          inserted_at: message.inserted_at,
+          kind: stream.current_playback_kind,
+          started_at: stream.current_started_at,
+          duration_ms: stream.current_duration_ms
+        }
+    end
+  end
+
+  defp public_queue_item(message, state) do
+    %{
+      id: message.id,
+      nickname: message.nickname,
+      body: message.body,
+      inserted_at: message.inserted_at,
+      status: public_media_status(state)
+    }
+  end
+
+  defp public_media_status(state) when state in ["pending", "encoding"], do: "encoding"
+  defp public_media_status("ready"), do: "ready"
+  defp public_media_status("failed"), do: "fallback_ready"
 
   def start_channel(%Channel{} = channel) do
     DynamicSupervisor.start_child(SlopDimension.Media.ChannelSupervisor, {ChannelActor, channel})

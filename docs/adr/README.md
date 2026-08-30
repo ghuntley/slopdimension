@@ -14,3 +14,5 @@ Architecture Decision Records (ADRs) capture durable technical decisions for Slo
 | [0008](0008-archive-message-video-on-a-shared-filesystem.md) | Accepted | Encode asynchronously and archive on a shared filesystem |
 | [0009](0009-use-persisted-random-historical-replay.md) | Accepted | Use persisted, channel-isolated random historical replay |
 | [0010](0010-use-one-continuous-publisher-per-channel.md) | Accepted | Keep one continuous RTSP publisher per channel |
+| [0011](0011-expose-durable-viewer-playback-state.md) | Accepted | Expose durable, sanitized playback state to channel viewers |
+| [0012](0012-use-url-addressable-home-television-tuning.md) | Accepted | Use URL-addressable home television tuning |

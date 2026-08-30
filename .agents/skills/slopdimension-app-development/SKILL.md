@@ -14,6 +14,8 @@ Use the `slopdimension-media-streaming` skill as well when work affects message-
 - Keep one Phoenix LiveView OTP application named `SlopDimension`, backed by Ecto/PostgreSQL and Bandit.
 - Put channel and message rules in `SlopDimension.Chat`, admin identity in `SlopDimension.Accounts`, and bans, moderation, audits, and throttle visibility in `SlopDimension.Moderation`.
 - Keep LiveViews responsible for connection state and presentation. Call context APIs for validation, authorization, persistence, and domain transitions; do not query the repository directly from LiveViews.
+- For immersive channel pages, keep layout and local reader controls in LiveView, CSS, and hooks while obtaining playback and queue state through `SlopDimension.Media`. LiveView patches must not remount or retarget the continuous HLS iframe.
+- For the home television, keep selection URL-addressable and restore only public slugs. Preserve its iframe for updates within a channel; replace it exactly once only for an explicit or archival channel tune.
 - Keep the MVP browser-rendered. Do not introduce a public JSON API, ordinary user accounts, private rooms, replies, reactions, visitor message edits, or older-history search/pagination unless the user expands scope.
 
 ## Honor domain contracts

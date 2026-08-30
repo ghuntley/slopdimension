@@ -103,3 +103,88 @@
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
 /* This file is for your main application CSS */
+
+.channel-stage-player {
+  width: max(100vw, 177.778vh);
+  height: max(100vh, 56.25vw);
+}
+
+.channel-stage-intro {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 500ms ease, visibility 0s;
+}
+
+.channel-stage-intro[data-intro-visible="false"] {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 500ms ease, visibility 0s 500ms;
+}
+
+.remote-button {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border: 2px solid #000;
+  border-radius: 0.85rem;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.72rem;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  box-shadow: 3px 3px 0 #000;
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.remote-button:not(:disabled):hover,
+.remote-icon-button:not([aria-disabled="true"]):hover {
+  transform: translateY(-2px);
+  box-shadow: 4px 5px 0 #000;
+}
+
+.remote-button:active,
+.remote-icon-button:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #000;
+}
+
+.remote-icon-button {
+  display: grid;
+  min-height: 2.75rem;
+  place-items: center;
+  border: 2px solid #000;
+  border-radius: 999px;
+  background: #f3c5d7;
+  color: #17131d;
+  box-shadow: 3px 3px 0 #000;
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.tv-scanlines {
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 3px,
+    rgb(0 0 0 / 0.16) 4px
+  );
+  mix-blend-mode: multiply;
+}
+
+.tv-static {
+  background-image:
+    repeating-radial-gradient(circle at 20% 30%, rgb(255 255 255 / 0.13) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(35deg, #151119 0 2px, #39303e 2px 4px);
+  background-size: 11px 9px, 7px 7px;
+  animation: tv-static-shift 220ms steps(2) infinite;
+}
+
+@keyframes tv-static-shift {
+  from { background-position: 0 0, 0 0; }
+  to { background-position: 9px -7px, -5px 4px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-static { animation: none; }
+}

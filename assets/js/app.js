@@ -38,10 +38,158 @@ const ChatScroll = {
     if (this.nearBottom) this.el.scrollTo({top: this.el.scrollHeight, behavior: "smooth"})
   }
 }
+
+const ChannelIntro = {
+  mounted() {
+    this.media = this.el.querySelector("#channel-media")
+    this.intro = this.el.querySelector("#channel-intro")
+    this.initialPeriod = true
+
+    this.showIntro = () => {
+      if (this.initialPeriod) return
+      window.clearTimeout(this.fadeTimer)
+      if (this.intro) this.intro.dataset.introVisible = "true"
+    }
+
+    this.hideIntro = () => {
+      if (this.initialPeriod) return
+      window.clearTimeout(this.fadeTimer)
+      this.fadeTimer = window.setTimeout(() => {
+        if (this.intro) this.intro.dataset.introVisible = "false"
+      }, 80)
+    }
+
+    this.media?.addEventListener("mouseenter", this.showIntro)
+    this.media?.addEventListener("mouseleave", this.hideIntro)
+    this.intro?.addEventListener("mouseenter", this.showIntro)
+    this.intro?.addEventListener("mouseleave", this.hideIntro)
+    this.initialTimer = window.setTimeout(() => {
+      this.initialPeriod = false
+      if (this.intro) this.intro.dataset.introVisible = "false"
+    }, 5000)
+  },
+
+  destroyed() {
+    window.clearTimeout(this.initialTimer)
+    window.clearTimeout(this.fadeTimer)
+    this.media?.removeEventListener("mouseenter", this.showIntro)
+    this.media?.removeEventListener("mouseleave", this.hideIntro)
+    this.intro?.removeEventListener("mouseenter", this.showIntro)
+    this.intro?.removeEventListener("mouseleave", this.hideIntro)
+  }
+}
+
+const BroadcastPlayer = {
+  mounted() {
+    this.video = null
+
+    this.syncControls = () => {
+      const playButton = document.querySelector(this.el.dataset.playControl || "#player-toggle")
+      const muteButton = document.querySelector(this.el.dataset.muteControl || "#player-mute-toggle")
+      const fullscreenButton = document.querySelector(this.el.dataset.fullscreenControl || "#player-fullscreen-toggle")
+
+      if (fullscreenButton) {
+        const fullscreen = document.fullscreenElement === this.el
+        fullscreenButton.dataset.fullscreen = fullscreen ? "true" : "false"
+        fullscreenButton.setAttribute("aria-label", fullscreen ? "Exit fullscreen" : "Enter fullscreen")
+      }
+
+      if (!this.video) return
+
+      if (playButton) {
+        playButton.dataset.playerState = this.video.paused ? "paused" : "playing"
+        playButton.setAttribute("aria-label", this.video.paused ? "Play live video" : "Pause live video")
+      }
+
+      if (muteButton) {
+        muteButton.dataset.muted = this.video.muted ? "true" : "false"
+        muteButton.setAttribute("aria-label", this.video.muted ? "Unmute live video" : "Mute live video")
+      }
+
+    }
+
+    this.connectVideo = () => {
+      try {
+        this.video = this.el.contentDocument?.querySelector("#video") || null
+        if (!this.video) return
+        this.video.addEventListener("play", this.syncControls)
+        this.video.addEventListener("pause", this.syncControls)
+        this.video.addEventListener("volumechange", this.syncControls)
+        this.syncControls()
+      } catch (_error) {
+        this.video = null
+      }
+    }
+
+    this.togglePlayback = () => {
+      if (!this.video) this.connectVideo()
+      if (!this.video) return
+      if (this.video.paused) this.video.play().catch(() => {})
+      else this.video.pause()
+    }
+
+    this.toggleMute = () => {
+      if (!this.video) this.connectVideo()
+      if (!this.video) return
+      this.video.muted = !this.video.muted
+      this.syncControls()
+    }
+
+    this.toggleFullscreen = () => {
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.()
+      } else if (this.el.requestFullscreen) {
+        this.el.requestFullscreen()
+      } else {
+        const video = this.el.contentDocument?.querySelector("#video")
+        video?.webkitEnterFullscreen?.()
+      }
+    }
+
+    this.el.addEventListener("load", this.connectVideo)
+    this.el.addEventListener("channel:toggle-playback", this.togglePlayback)
+    this.el.addEventListener("channel:toggle-mute", this.toggleMute)
+    this.el.addEventListener("channel:toggle-fullscreen", this.toggleFullscreen)
+    document.addEventListener("fullscreenchange", this.syncControls)
+    this.connectVideo()
+  },
+
+  destroyed() {
+    if (this.video) {
+      this.video.removeEventListener("play", this.syncControls)
+      this.video.removeEventListener("pause", this.syncControls)
+      this.video.removeEventListener("volumechange", this.syncControls)
+    }
+    document.removeEventListener("fullscreenchange", this.syncControls)
+  }
+}
+
+const TVTuner = {
+  mounted() {
+    const requestedChannel = new URL(window.location.href).searchParams.get("channel")
+
+    if (!requestedChannel) {
+      this.pushEvent("resume_channel", {
+        slug: window.localStorage.getItem("slopdimension:last-channel") || "",
+      })
+    }
+
+    this.rememberChannel()
+  },
+
+  updated() {
+    this.rememberChannel()
+  },
+
+  rememberChannel() {
+    const slug = this.el.dataset.channelSlug
+    if (slug) window.localStorage.setItem("slopdimension:last-channel", slug)
+  }
+}
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, ChatScroll},
+  hooks: {...colocatedHooks, BroadcastPlayer, ChannelIntro, ChatScroll, TVTuner},
 })
 
 // Show progress bar on live navigation and form submits

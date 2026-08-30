@@ -20,7 +20,7 @@ Plan schema:
   ]}
 
 Optional plan keys: viewport, storageState, artifactDir, allowConsoleErrors,
-headless, timeout, and waitUntil. Supported actions: goto, click, fill, press,
+headless, timeout, and waitUntil. Supported actions: goto, click, hover, fill, press,
 check, uncheck, select, waitFor, expectVisible, expectHidden, expectText,
 expectValue, expectURL, expectAttribute, expectCount, wait, capture,
 expectExpression, captureNavigationCount, expectNavigationCount, screenshot.
@@ -69,6 +69,7 @@ async function runStep(page, step, artifactDir, captures, navigationCounts) {
   switch (step.action) {
     case "goto": await page.goto(step.url, {waitUntil: step.waitUntil ?? "domcontentloaded", timeout}); break
     case "click": await locator.click({timeout}); break
+    case "hover": await locator.hover({timeout}); break
     case "fill": await locator.fill(step.value ?? "", {timeout}); break
     case "press": await locator.press(step.key, {timeout}); break
     case "check": await locator.check({timeout}); break

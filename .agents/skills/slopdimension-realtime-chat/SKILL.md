@@ -5,7 +5,7 @@ description: Implement or debug SlopDimension realtime rooms, Phoenix PubSub, Pr
 
 # SlopDimension Realtime Chat
 
-Read [ADR 0002](../../../docs/adr/0002-use-pubsub-and-presence-for-realtime-chat.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing room behavior.
+Read [ADR 0002](../../../docs/adr/0002-use-pubsub-and-presence-for-realtime-chat.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing room behavior. Read [ADR 0011](../../../docs/adr/0011-expose-durable-viewer-playback-state.md) when a room displays viewer playback state.
 
 Use the `slopdimension-media-streaming` skill when a committed room event also enters an RTSP/HLS feed.
 
@@ -18,6 +18,7 @@ Use the `slopdimension-media-streaming` skill when a committed room event also e
 - Query the newest 100 visible messages using a stable timestamp-and-ID order, then present them chronologically.
 - Treat Presence as ephemeral connection state, not durable membership. Expect brief join/leave churn during reconnects.
 - Broadcast explicit events for created messages, moderation tombstones, channel status changes, and targeted ban enforcement. A room event must never affect another room.
+- Hydrate playback snapshots from durable state, consume them as idempotent replacements, and keep their PubSub topics keyed by the same stable channel boundary. Late joins and reconnects must converge without duplicating queue entries.
 
 ## Keep the UI resilient
 
@@ -28,6 +29,6 @@ Use the `slopdimension-media-streaming` skill when a committed room event also e
 
 ## Verify realtime behavior
 
-Use example-based multi-client LiveView tests for actual PubSub delivery, Presence joins/leaves, reconnection, tombstones, archive events, and cross-room isolation. Keep asynchronous assertions bounded and assert observable outcomes rather than process timing.
+Use example-based multi-client LiveView tests for actual PubSub delivery, Presence joins/leaves, reconnection, tombstones, archive events, playback snapshot replacement, late-join hydration, and cross-room isolation. Keep asynchronous assertions bounded and assert observable outcomes rather than process timing.
 
 Use StreamData properties at deterministic boundaries: slug normalization; newest-100 filtering, bounds, and ordering; topic construction; and duplicate-resistant reduction of generated event sequences. Do not property-test scheduler timing or live network behavior. Run formatting, warning-free compilation, relevant properties, and multi-client tests.

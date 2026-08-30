@@ -69,6 +69,62 @@ defmodule SlopDimension.MediaTest do
     assert Media.next_for_delivery(channel.id).id == failed.id
   end
 
+  test "viewer snapshot exposes a bounded ordered queue and sanitized current item" do
+    {:ok, channel} = Chat.create_channel(%{name: "Viewer state room"})
+    Media.ensure_stream(channel.id)
+
+    {:ok, first} =
+      Chat.create_message(channel, "private-visitor-one", nil, %{
+        nickname: "First",
+        body: "first queued"
+      })
+
+    {:ok, second} =
+      Chat.create_message(channel, "private-visitor-two", nil, %{
+        nickname: "Second",
+        body: "second queued"
+      })
+
+    first_media = Media.get_by_message(first.id)
+    snapshot = Media.playback_snapshot(channel.id)
+
+    assert Enum.map(snapshot.queue, & &1.id) == [first.id, second.id]
+    assert snapshot.queue_count == 2
+    refute Map.has_key?(hd(snapshot.queue), :visitor_id)
+    refute Map.has_key?(hd(snapshot.queue), :relative_path)
+
+    assert {:ok, _stream} = Media.mark_playing(channel.id, :live, first_media, 4_000)
+    playing = Media.playback_snapshot(channel.id)
+
+    assert playing.now_playing.body == "first queued"
+    assert playing.now_playing.kind == "live"
+    assert Enum.map(playing.queue, & &1.id) == [second.id]
+    refute Map.has_key?(playing.now_playing, :visitor_id)
+  end
+
+  test "viewer queue excludes deleted content and other channels" do
+    {:ok, channel} = Chat.create_channel(%{name: "Visible queue room"})
+    {:ok, other_channel} = Chat.create_channel(%{name: "Other visible queue room"})
+    Media.ensure_stream(channel.id)
+    Media.ensure_stream(other_channel.id)
+
+    {:ok, visible} =
+      Chat.create_message(channel, "visible", %{nickname: "Guest", body: "visible"})
+
+    {:ok, deleted} =
+      Chat.create_message(channel, "deleted", %{nickname: "Guest", body: "deleted"})
+
+    {:ok, _other} =
+      Chat.create_message(other_channel, "other", %{nickname: "Guest", body: "other"})
+
+    deleted
+    |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(:second))
+    |> SlopDimension.Repo.update!()
+
+    snapshot = Media.playback_snapshot(channel.id)
+    assert Enum.map(snapshot.queue, & &1.id) == [visible.id]
+  end
+
   test "historical replay shuffles the full visible channel catalog without early repeats" do
     {:ok, channel} = Chat.create_channel(%{name: "Replay room"})
     Media.ensure_stream(channel.id)

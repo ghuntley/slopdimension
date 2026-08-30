@@ -21,6 +21,7 @@ defmodule SlopDimension.Media.ChannelActor do
   @impl true
   def init(channel) do
     Phoenix.PubSub.subscribe(SlopDimension.PubSub, Media.topic(channel.id))
+    Media.clear_playback(channel.id)
     send(self(), :connect_publisher)
 
     {:ok,
@@ -84,6 +85,7 @@ defmodule SlopDimension.Media.ChannelActor do
       )
       when media.message_id == current.message_id do
     state.publisher.interrupt(state.publisher_handle, playback_ref)
+    Media.clear_playback(state.channel.id)
     send(self(), :drain)
     {:noreply, %{state | current: nil}}
   end
@@ -193,7 +195,8 @@ defmodule SlopDimension.Media.ChannelActor do
 
     case state.publisher.play(state.publisher_handle, playback_ref, path, duration_ms) do
       :ok ->
-        Media.mark_publishing(state.channel.id)
+        playback_kind = if kind == :live, do: :live, else: :history
+        Media.mark_playing(state.channel.id, playback_kind, media, duration_ms)
 
         current =
           case kind do
@@ -236,7 +239,7 @@ defmodule SlopDimension.Media.ChannelActor do
            @system_card_duration_ms
          ) do
       :ok ->
-        Media.mark_idle(state.channel.id)
+        Media.mark_playing(state.channel.id, :idle, nil, @system_card_duration_ms)
         {:noreply, %{state | current: {:idle, playback_ref}}}
 
       {:error, reason} ->

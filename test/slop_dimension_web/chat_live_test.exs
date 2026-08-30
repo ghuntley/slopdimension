@@ -16,6 +16,105 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     assert_redirect(view, ~p"/channels/elixir-garden")
   end
 
+  test "television remote wraps through public channels and transfers presence", %{conn: conn} do
+    {:ok, alpha} = Chat.create_channel(%{name: "Alpha TV"})
+    {:ok, _beta} = Chat.create_channel(%{name: "Beta TV"})
+
+    conn =
+      init_test_session(conn, %{
+        visitor_id: "tv-viewer",
+        nickname: "TV Viewer",
+        ip_hash: "known-hash"
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/?#{[channel: alpha.slug]}")
+    next_channel = Chat.next_public_channel(alpha, :next)
+
+    assert has_element?(view, "#television-home[data-channel-slug='#{alpha.slug}']")
+    assert has_element?(view, "#tv-fullscreen-toggle[aria-label='Enter fullscreen']")
+    assert has_element?(view, "#tv-chat-button[href='/channels/#{alpha.slug}']")
+    assert Map.has_key?(SlopDimensionWeb.Presence.list(Chat.room_topic(alpha)), "tv-viewer")
+
+    view |> element("#channel-up") |> render_click()
+    assert_patch(view, ~p"/?#{[channel: next_channel.slug]}")
+    assert has_element?(view, "#television-home[data-channel-slug='#{next_channel.slug}']")
+    refute Map.has_key?(SlopDimensionWeb.Presence.list(Chat.room_topic(alpha)), "tv-viewer")
+
+    assert Map.has_key?(
+             SlopDimensionWeb.Presence.list(Chat.room_topic(next_channel)),
+             "tv-viewer"
+           )
+
+    view |> element("#channel-down") |> render_click()
+    assert_patch(view, ~p"/?#{[channel: alpha.slug]}")
+  end
+
+  test "television ignores stale playback metadata from another channel", %{conn: conn} do
+    {:ok, selected} = Chat.create_channel(%{name: "Selected TV"})
+    {:ok, stale} = Chat.create_channel(%{name: "Stale TV"})
+    {:ok, view, _html} = live(conn, ~p"/?#{[channel: selected.slug]}")
+
+    send(view.pid, {
+      :playback_snapshot,
+      stale.id,
+      %{
+        now_playing: %{body: "wrong channel"},
+        playback_kind: "live"
+      }
+    })
+
+    refute render(view) =~ "wrong channel"
+  end
+
+  test "channel remote switches directly to the adjacent channel", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Remote Alpha"})
+    {:ok, _other} = Chat.create_channel(%{name: "Remote Beta"})
+    next_channel = Chat.next_public_channel(channel, :next)
+    {:ok, room, _html} = live(conn, ~p"/channels/#{channel.slug}")
+
+    assert has_element?(room, "#channel-surf-remote")
+    assert has_element?(room, "#channel-next[href='/channels/#{next_channel.slug}']")
+
+    room |> element("#channel-next") |> render_click()
+    assert_redirect(room, ~p"/channels/#{next_channel.slug}")
+  end
+
+  test "channel guide contains direct room links and a television fallback", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Guide Alpha"})
+    {:ok, other} = Chat.create_channel(%{name: "Guide Beta", topic: "A second frequency"})
+    {:ok, room, _html} = live(conn, ~p"/channels/#{channel.slug}")
+
+    assert has_element?(room, "#channel-surf-guide[aria-hidden=true]")
+    assert has_element?(room, "#channel-guide-toggle[aria-expanded=false]")
+    assert has_element?(room, "#channel-guide-#{other.id}[href='/channels/#{other.slug}']")
+    assert has_element?(room, "#open-television[href*='channel=#{channel.slug}']")
+
+    room |> element("#channel-guide-#{other.id}") |> render_click()
+    assert_redirect(room, ~p"/channels/#{other.slug}")
+  end
+
+  test "archiving the tuned channel automatically selects the next public channel", %{conn: conn} do
+    admin = admin_fixture()
+    {:ok, first} = Chat.create_channel(%{name: "Archive TV One"})
+    {:ok, _second} = Chat.create_channel(%{name: "Archive TV Two"})
+    {:ok, view, _html} = live(conn, ~p"/?#{[channel: first.slug]}")
+
+    assert {:ok, _archived} =
+             SlopDimension.Moderation.archive_channel(admin, first, "Off air")
+
+    expected = Chat.next_public_channel(first, :next)
+    assert_patch(view, ~p"/?#{[channel: expected.slug]}")
+    assert has_element?(view, "#television-home[data-channel-slug='#{expected.slug}']")
+  end
+
+  test "television renders no signal and keeps channel creation available", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#tv-no-signal")
+    assert has_element?(view, "#channel-create-form")
+    assert has_element?(view, "#channel-up[disabled]")
+  end
+
   test "messages replicate between connected clients in one room", %{conn: conn} do
     {:ok, channel} = Chat.create_channel(%{name: "Realtime"})
     {:ok, first, _} = live(conn, ~p"/channels/#{channel.slug}")
@@ -61,7 +160,37 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     assert has_element?(view, "#message-form")
     assert has_element?(view, "#message_body")
     assert has_element?(view, "label[for=message_body]", "Message as Known Guest")
-    assert has_element?(view, "#channel-media-player[src$='/']")
+    assert has_element?(view, "#channel-media-player[src*='controls=false']")
+    assert has_element?(view, "#channel-stage")
+    assert has_element?(view, "#channel-stage[phx-hook=ChannelIntro]")
+    assert has_element?(view, "#channel-intro[data-intro-visible=true]")
+    assert has_element?(view, "#player-fullscreen-toggle[aria-label='Enter fullscreen']")
+    assert has_element?(view, "#chat-tab[aria-selected=true]")
+    assert has_element?(view, "#queue-tab")
+  end
+
+  test "playback queue and current item replicate to every reader and hydrate late joins", %{
+    conn: conn
+  } do
+    {:ok, channel} = Chat.create_channel(%{name: "Shared Broadcast"})
+    {:ok, first, _} = live(conn, ~p"/channels/#{channel.slug}")
+    {:ok, second, _} = live(build_conn(), ~p"/channels/#{channel.slug}")
+
+    first |> form("#message-form", message: %{body: "next on air"}) |> render_submit()
+
+    assert has_element?(first, "#queue-tab", "1")
+    assert has_element?(second, "#queue-tab", "1")
+
+    message = List.last(Chat.recent_messages(channel))
+    media = SlopDimension.Media.get_by_message(message.id)
+    assert {:ok, _stream} = SlopDimension.Media.mark_playing(channel.id, :live, media, 4_000)
+
+    assert has_element?(first, "#now-playing-card", "next on air")
+    assert has_element?(second, "#now-playing-card", "next on air")
+    assert has_element?(first, "#queue-tab", "0")
+
+    {:ok, late, _} = live(build_conn(), ~p"/channels/#{channel.slug}")
+    assert has_element?(late, "#now-playing-card", "next on air")
   end
 
   test "messages never leak into a different room", %{conn: conn} do
