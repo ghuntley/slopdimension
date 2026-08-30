@@ -27,6 +27,43 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     assert render(second) =~ "hello dimension"
   end
 
+  test "directory stays connected when a room publishes a message", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Directory Presence"})
+    {:ok, directory, _html} = live(conn, ~p"/")
+
+    {:ok, message} =
+      Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "room activity"})
+
+    Chat.broadcast_message(message)
+
+    assert has_element?(directory, "#channels-#{channel.id}")
+  end
+
+  test "anonymous composer and media player render usable browser targets", %{conn: conn} do
+    original_media_enabled = Application.get_env(:slop_dimension, :media_enabled)
+    Application.put_env(:slop_dimension, :media_enabled, true)
+
+    on_exit(fn ->
+      Application.put_env(:slop_dimension, :media_enabled, original_media_enabled)
+    end)
+
+    {:ok, channel} = Chat.create_channel(%{name: "Media Browser"})
+
+    conn =
+      init_test_session(conn, %{
+        visitor_id: "known-guest",
+        nickname: "Known Guest",
+        ip_hash: "known-hash"
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/channels/#{channel.slug}")
+
+    assert has_element?(view, "#message-form")
+    assert has_element?(view, "#message_body")
+    assert has_element?(view, "label[for=message_body]", "Message as Known Guest")
+    assert has_element?(view, "#channel-media-player[src$='/']")
+  end
+
   test "messages never leak into a different room", %{conn: conn} do
     {:ok, first_channel} = Chat.create_channel(%{name: "First"})
     {:ok, second_channel} = Chat.create_channel(%{name: "Second"})

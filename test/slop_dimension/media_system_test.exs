@@ -3,11 +3,17 @@ defmodule SlopDimension.MediaSystemTest do
 
   @moduletag :media_system
 
-  test "MediaMTX accepts the idle actor publication over RTSP and produces HLS" do
+  test "one publisher keeps the same MediaMTX source across clip boundaries" do
     File.mkdir_p!(SlopDimension.Media.Storage.root())
     SlopDimension.Media.ensure_system_cards()
 
-    mediamtx = open_port("mediamtx", ["mediamtx.yml"])
+    mediamtx =
+      if wait_for_tcp(8554, 1) do
+        nil
+      else
+        open_port("mediamtx", ["mediamtx.yml"])
+      end
+
     on_exit(fn -> close_port(mediamtx) end)
     assert wait_for_tcp(8554)
     assert {:ok, %{status: 200, body: metrics}} = Req.get("http://127.0.0.1:9998/metrics")
@@ -22,26 +28,34 @@ defmodule SlopDimension.MediaSystemTest do
     slug = channel.slug
     rtsp_url = "rtsp://encoder:development-only-change-me@127.0.0.1:8554/channels/#{slug}"
 
-    publisher =
-      open_port("ffmpeg", [
-        "-nostdin",
-        "-loglevel",
-        "error",
-        "-re",
-        "-stream_loop",
-        "-1",
-        "-i",
-        SlopDimension.Media.system_card_path(:idle),
-        "-c",
-        "copy",
-        "-f",
-        "rtsp",
-        "-rtsp_transport",
-        "tcp",
-        rtsp_url
-      ])
+    {:ok, publisher} =
+      SlopDimension.Media.FFmpegPublisher.start_channel(self(), rtsp_url)
 
-    on_exit(fn -> close_port(publisher) end)
+    on_exit(fn -> SlopDimension.Media.FFmpegPublisher.stop(publisher) end)
+
+    first_ref = make_ref()
+
+    assert :ok =
+             SlopDimension.Media.FFmpegPublisher.play(
+               publisher,
+               first_ref,
+               SlopDimension.Media.system_card_path(:idle),
+               5_000
+             )
+
+    assert_receive {:media_publisher, ^publisher, {:clip_complete, ^first_ref}}, 10_000
+    first_source_id = source_id(slug)
+
+    second_ref = make_ref()
+
+    assert :ok =
+             SlopDimension.Media.FFmpegPublisher.play(
+               publisher,
+               second_ref,
+               SlopDimension.Media.system_card_path(:failure),
+               5_000
+             )
+
     assert wait_for_rtsp(slug)
 
     assert {:ok, playlist} = wait_for_hls(slug)
@@ -57,6 +71,35 @@ defmodule SlopDimension.MediaSystemTest do
 
     assert conn.status == 200
     assert conn.resp_body =~ "#EXTM3U"
+
+    [child_path] =
+      conn.resp_body
+      |> String.split("\n", trim: true)
+      |> Enum.filter(&String.starts_with?(&1, "video"))
+
+    %{value: hls_session} = conn.resp_cookies["hlsSession"]
+
+    child_conn =
+      Plug.Test.conn("GET", "/media/hls/channels/#{slug}/#{child_path}")
+      |> Plug.Test.put_req_cookie("hlsSession", hls_session)
+
+    child_conn =
+      SlopDimensionWeb.MediaProxyController.show(child_conn, %{
+        "path" => ["channels", slug, child_path]
+      })
+
+    assert child_conn.status == 200
+    assert child_conn.resp_body =~ "#EXT-X-PART"
+
+    assert_receive {:media_publisher, ^publisher, {:clip_complete, ^second_ref}}, 10_000
+    assert source_id(slug) == first_source_id
+  end
+
+  defp source_id(slug) do
+    %{status: 200, body: body} =
+      Req.get!("http://127.0.0.1:9997/v3/paths/get/channels/#{slug}")
+
+    get_in(body, ["source", "id"])
   end
 
   defp open_port(executable, args) do
@@ -71,6 +114,8 @@ defmodule SlopDimension.MediaSystemTest do
 
   defp find_executable!(_path, executable),
     do: System.find_executable(executable) || raise("#{executable} is unavailable")
+
+  defp close_port(nil), do: :ok
 
   defp close_port(port) do
     if Port.info(port), do: Port.close(port)

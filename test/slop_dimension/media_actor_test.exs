@@ -21,7 +21,7 @@ defmodule SlopDimension.MediaActorTest do
     :ok
   end
 
-  test "more than one hundred channel actors remain independently registered" do
+  test "more than one hundred channel actors retain one independent publisher each" do
     channels =
       for number <- 1..101 do
         {:ok, channel} = Chat.create_channel(%{name: "Actor room #{number}"})
@@ -34,7 +34,11 @@ defmodule SlopDimension.MediaActorTest do
     Enum.each(channels, fn channel ->
       assert [{pid, _}] = Registry.lookup(SlopDimension.Media.Registry, channel.id)
       assert Process.alive?(pid)
-      assert %{port: {_handle, :idle}} = :sys.get_state(pid, 5_000)
+
+      assert %{publisher_handle: handle, current: {:idle, _playback_ref}} =
+               :sys.get_state(pid, 5_000)
+
+      refute is_nil(handle)
     end)
 
     Enum.each(channels, &Media.stop_channel(&1.id))
@@ -68,7 +72,7 @@ defmodule SlopDimension.MediaActorTest do
     assert :ok = Media.stop_channel(channel.id)
   end
 
-  test "terminal encoding failures publish the neutral failure card" do
+  test "terminal encoding failures play the neutral failure card through the channel publisher" do
     {:ok, channel} = Chat.create_channel(%{name: "Failure card room"})
     Media.ensure_stream(channel.id)
     {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "failed"})
@@ -77,19 +81,19 @@ defmodule SlopDimension.MediaActorTest do
     |> SlopDimension.Media.MessageMedia.changeset(%{state: "failed", last_error: "terminal"})
     |> SlopDimension.Repo.update!()
 
-    assert {:ok, _pid} = Media.start_channel(channel)
-
-    assert_receive {:publisher_started, path, _url, false}, 2_000
+    assert {:ok, pid} = Media.start_channel(channel)
+    {handle, playback_ref, path, 5_000} = assert_play()
     assert path == Media.system_card_path(:failure)
-    [{pid, _}] = Registry.lookup(SlopDimension.Media.Registry, channel.id)
 
-    assert %{port: {_handle, {:live, %SlopDimension.Media.MessageMedia{}}}} =
-             :sys.get_state(pid, 5_000)
+    assert %{
+             publisher_handle: ^handle,
+             current: {:live, ^playback_ref, %SlopDimension.Media.MessageMedia{}}
+           } = :sys.get_state(pid, 5_000)
 
     Media.stop_channel(channel.id)
   end
 
-  test "live media waits for the current replay and history resumes afterward" do
+  test "live media waits for replay and every transition reuses one publisher handle" do
     {:ok, channel} = Chat.create_channel(%{name: "Replay priority room"})
     Media.ensure_stream(channel.id)
 
@@ -107,9 +111,9 @@ defmodule SlopDimension.MediaActorTest do
       end
 
     assert {:ok, pid} = Media.start_channel(channel)
-    assert_receive {:publisher_started, first_path, _url, false}, 2_000
+    {handle, history_ref, first_path, _duration} = assert_play()
 
-    %{port: {history_handle, {:history, first_media, _cycle}}} = :sys.get_state(pid, 5_000)
+    %{current: {:history, ^history_ref, first_media, _cycle}} = :sys.get_state(pid, 5_000)
     assert first_media.id in Enum.map(historical, & &1.id)
     assert first_path == media_path(first_media)
 
@@ -124,31 +128,25 @@ defmodule SlopDimension.MediaActorTest do
     second_live_media = ready_media(second_live_message)
     send(pid, {:media_ready, live_media})
     send(pid, {:media_ready, second_live_media})
+    _ = :sys.get_state(pid)
+    assert %{current: {:history, ^history_ref, ^first_media, _cycle}} = :sys.get_state(pid)
 
-    assert %{port: {^history_handle, {:history, ^first_media, _cycle}}} =
-             :sys.get_state(pid, 5_000)
-
-    send(pid, {history_handle, {:exit_status, 0}})
-    assert_receive {:publisher_started, live_path, _url, false}, 2_000
+    complete(pid, handle, history_ref)
+    {^handle, live_ref, live_path, _duration} = assert_next_play(handle)
     assert live_path == media_path(live_media)
 
-    %{port: {live_handle, {:live, ^live_media}}} = :sys.get_state(pid, 5_000)
-    send(pid, {live_handle, {:exit_status, 0}})
-
-    assert_receive {:publisher_started, second_live_path, _url, false}, 2_000
+    complete(pid, handle, live_ref)
+    {^handle, second_live_ref, second_live_path, _duration} = assert_next_play(handle)
     assert second_live_path == media_path(second_live_media)
 
-    %{port: {second_live_handle, {:live, ^second_live_media}}} = :sys.get_state(pid, 5_000)
-    send(pid, {second_live_handle, {:exit_status, 0}})
-
-    assert_receive {:publisher_started, resumed_path, _url, false}, 2_000
-    refute resumed_path == first_path
-    refute resumed_path == live_path
-    refute resumed_path == second_live_path
+    complete(pid, handle, second_live_ref)
+    {^handle, _resumed_ref, resumed_path, _duration} = assert_next_play(handle)
+    refute resumed_path in [first_path, live_path, second_live_path]
+    refute_received {:publisher_started, _owner, _url, _new_handle}
     Media.stop_channel(channel.id)
   end
 
-  test "moderation interrupts active historical replay and removes it from rotation" do
+  test "moderation interrupts only the feeder and keeps the channel publisher" do
     {:ok, channel} = Chat.create_channel(%{name: "Moderated replay room"})
     Media.ensure_stream(channel.id)
 
@@ -158,20 +156,22 @@ defmodule SlopDimension.MediaActorTest do
     media = ready_media(message)
     assert {:ok, _stream} = Media.mark_delivered(channel.id, message.id)
     assert {:ok, pid} = Media.start_channel(channel)
-    assert_receive {:publisher_started, _history_path, _url, false}, 2_000
-    assert %{port: {_handle, {:history, playing, _cycle}}} = :sys.get_state(pid, 5_000)
+    {handle, history_ref, _history_path, _duration} = assert_play()
+    assert %{current: {:history, ^history_ref, playing, _cycle}} = :sys.get_state(pid, 5_000)
     assert playing.id == media.id
 
     assert {:ok, hidden} = Media.hide_message(message.id)
     Media.broadcast_hidden(hidden)
 
-    assert_receive {:publisher_started, idle_path, _url, true}, 2_000
+    assert_receive {:publisher_interrupted, ^handle, ^history_ref}, 2_000
+    {^handle, _idle_ref, idle_path, 5_000} = assert_next_play(handle)
     assert idle_path == Media.system_card_path(:idle)
-    assert %{port: {_handle, :idle}} = :sys.get_state(pid, 5_000)
+    assert %{publisher_handle: ^handle, current: {:idle, _ref}} = :sys.get_state(pid, 5_000)
+    refute_received {:publisher_started, _owner, _url, _new_handle}
     Media.stop_channel(channel.id)
   end
 
-  test "completed replay progress survives an actor restart" do
+  test "only acknowledged replay progress survives an actor restart" do
     {:ok, channel} = Chat.create_channel(%{name: "Persistent replay room"})
     Media.ensure_stream(channel.id)
 
@@ -187,19 +187,46 @@ defmodule SlopDimension.MediaActorTest do
     end
 
     assert {:ok, pid} = SlopDimension.Media.ChannelActor.start_link(channel)
-    assert_receive {:publisher_started, first_path, _url, false}, 2_000
-    %{port: {first_handle, {:history, _first, _cycle}}} = :sys.get_state(pid, 5_000)
-    send(pid, {first_handle, {:exit_status, 0}})
+    {handle, first_ref, first_path, _duration} = assert_play()
+    complete(pid, handle, first_ref)
 
-    assert_receive {:publisher_started, in_progress_path, _url, false}, 2_000
+    {^handle, _in_progress_ref, in_progress_path, _duration} = assert_next_play(handle)
     refute in_progress_path == first_path
     GenServer.stop(pid, :normal)
     assert {:ok, restarted_pid} = SlopDimension.Media.ChannelActor.start_link(channel)
 
-    assert_receive {:publisher_started, restarted_path, _url, false}, 2_000
+    {_new_handle, _restarted_ref, restarted_path, _duration} = assert_play()
     assert restarted_path == in_progress_path
     refute restarted_path == first_path
     GenServer.stop(restarted_pid, :normal)
+  end
+
+  test "a muxer failure recreates the publisher without acknowledging its clip" do
+    {:ok, channel} = Chat.create_channel(%{name: "Publisher recovery room"})
+    assert {:ok, pid} = Media.start_channel(channel)
+    {handle, _idle_ref, idle_path, 5_000} = assert_play()
+
+    send(pid, {:media_publisher, handle, {:stream_failed, :connection_lost}})
+
+    {new_handle, _retried_ref, retried_path, 5_000} = assert_play()
+    refute new_handle == handle
+    assert retried_path == idle_path
+    Media.stop_channel(channel.id)
+  end
+
+  defp assert_play do
+    assert_receive {:publisher_started, _owner, _url, handle}, 3_000
+    {^handle, playback_ref, path, duration_ms} = assert_next_play(handle)
+    {handle, playback_ref, path, duration_ms}
+  end
+
+  defp assert_next_play(handle) do
+    assert_receive {:publisher_play, ^handle, playback_ref, path, duration_ms}, 3_000
+    {handle, playback_ref, path, duration_ms}
+  end
+
+  defp complete(pid, handle, playback_ref) do
+    send(pid, {:media_publisher, handle, {:clip_complete, playback_ref}})
   end
 
   defp stop_all_actors do
@@ -209,15 +236,22 @@ defmodule SlopDimension.MediaActorTest do
       ])
 
     Enum.each(pids, fn pid ->
-      if Process.alive?(pid) do
-        GenServer.stop(pid, :normal)
-      end
+      if Process.alive?(pid), do: GenServer.stop(pid, :normal)
     end)
   end
 
   defp settle_actor(channel_id) do
     [{pid, _}] = Registry.lookup(SlopDimension.Media.Registry, channel_id)
-    assert %{port: {_handle, :idle}} = :sys.get_state(pid, 5_000)
+
+    assert eventually(fn ->
+             case :sys.get_state(pid, 5_000) do
+               %{publisher_handle: handle, current: {:idle, _playback_ref}} ->
+                 not is_nil(handle)
+
+               _state ->
+                 false
+             end
+           end)
   end
 
   defp ready_media(message) do
@@ -230,7 +264,8 @@ defmodule SlopDimension.MediaActorTest do
     |> Media.get_by_message()
     |> SlopDimension.Media.MessageMedia.changeset(%{
       state: "ready",
-      relative_path: relative
+      relative_path: relative,
+      duration_ms: 4_000
     })
     |> SlopDimension.Repo.update!()
   end
@@ -247,8 +282,10 @@ defmodule SlopDimension.MediaActorTest do
     if fun.() do
       true
     else
-      Process.sleep(10)
-      eventually(fun, attempts - 1)
+      receive do
+      after
+        10 -> eventually(fun, attempts - 1)
+      end
     end
   end
 

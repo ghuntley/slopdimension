@@ -5,9 +5,8 @@ Anonymous, topic-first realtime chat built with Phoenix LiveView, PubSub, Presen
 ## Development
 
 ```sh
-devenv up -d
 devenv shell -- mix setup
-devenv shell -- mix phx.server
+devenv shell -- dev
 ```
 
 Create the first administrator from an operator shell:
@@ -22,15 +21,13 @@ The public directory is at `/`; the protected control room is at `/admin`.
 
 ## RTSP and HLS media feeds
 
-Media is disabled by default. For local development, create the archive root and enable it before starting Phoenix:
+Media is disabled by default. The local `dev` script creates the archive root, starts PostgreSQL and MediaMTX, applies migrations, enables the encoder and coordinator, and launches Phoenix:
 
 ```sh
-mkdir -p var/media
-MEDIA_ENABLED=true devenv up
-MEDIA_ENABLED=true devenv shell -- mix phx.server
+devenv shell -- dev
 ```
 
-Each active channel publishes RTSP at `rtsp://localhost:8554/channels/<slug>` and embeds low-latency HLS through the Phoenix application. Generated message clips are stored under `var/media` and are available only from the protected admin media page.
+Each active channel owns one continuous RTSP publication at `rtsp://localhost:8554/channels/<slug>` and embeds its stable low-latency HLS feed through the Phoenix application. Message and historical clips are stream-copied through that long-lived publication without replacing the browser player. Generated clips are stored under `var/media` and are available only from the protected admin media page.
 
 Production media nodes must share the same durable POSIX archive mount and set:
 

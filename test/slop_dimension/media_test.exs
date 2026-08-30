@@ -21,8 +21,32 @@ defmodule SlopDimension.MediaTest do
 
     assert :ok = Media.backfill()
     assert :ok = Media.backfill()
-    assert SlopDimension.Repo.aggregate(SlopDimension.Media.MessageMedia, :count, :id) == 1
+
+    assert SlopDimension.Repo.aggregate(
+             from(media in MessageMedia, where: media.channel_id == ^channel.id),
+             :count,
+             :id
+           ) == 1
+
     assert Media.get_by_message(message.id)
+  end
+
+  test "backfill queues an encoding upgrade for an outdated archive" do
+    {:ok, channel} = Chat.create_channel(%{name: "Upgrade room"})
+    {:ok, message} = Chat.create_message(channel, "visitor", %{nickname: "Guest", body: "hello"})
+
+    Media.get_by_message(message.id)
+    |> MessageMedia.changeset(%{encoding_version: Media.encoding_version() - 1})
+    |> SlopDimension.Repo.update!()
+
+    SlopDimension.Repo.delete_all(Oban.Job)
+
+    assert :ok = Media.backfill()
+
+    assert_enqueued(
+      worker: EncodeWorker,
+      args: %{message_id: message.id, encoding_version: Media.encoding_version()}
+    )
   end
 
   test "a later ready clip cannot overtake an earlier pending clip" do

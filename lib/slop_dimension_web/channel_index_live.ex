@@ -55,6 +55,12 @@ defmodule SlopDimensionWeb.ChannelIndexLive do
        |> assign(:channel_count, length(Chat.list_channels()))
        |> stream_delete(:channels, channel)}
 
+  # The directory listens to room topics for Presence updates. Message events on
+  # those same topics do not change its channel cards.
+  def handle_info({event, %SlopDimension.Chat.Message{}}, socket)
+      when event in [:message_created, :message_deleted],
+      do: {:noreply, socket}
+
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff", topic: "room:" <> id}, socket) do
     case Enum.find(Chat.list_channels(), &(to_string(&1.id) == id)) do
       nil -> {:noreply, socket}

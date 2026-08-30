@@ -35,7 +35,10 @@ defmodule SlopDimensionWeb.ChannelLive do
       |> assign(:message_form, to_form(Chat.change_message()))
       |> assign(:media_enabled, Media.enabled?())
       |> assign(:rtsp_url, Media.public_rtsp_url(channel))
-      |> assign(:hls_path, Media.hls_path(channel) |> String.replace_suffix("/index.m3u8", ""))
+      |> assign(
+        :hls_path,
+        Media.hls_path(channel) |> String.replace_suffix("/index.m3u8", "/")
+      )
       |> stream(:messages, messages)
 
     socket =
@@ -151,6 +154,7 @@ defmodule SlopDimensionWeb.ChannelLive do
           class="mt-6 rounded-2xl border border-slate-800 bg-slate-950 p-4"
         >
           <iframe
+            id="channel-media-player"
             src={@hls_path}
             title={"Live video feed for #{@channel.name}"}
             class="aspect-video w-full rounded-xl bg-black"
@@ -232,7 +236,7 @@ defmodule SlopDimensionWeb.ChannelLive do
           <div class="flex-1">
             <.input
               field={@message_form[:body]}
-              label="Message as #{@visitor.nickname}"
+              label={"Message as #{@visitor.nickname}"}
               maxlength="500"
               autocomplete="off"
             />

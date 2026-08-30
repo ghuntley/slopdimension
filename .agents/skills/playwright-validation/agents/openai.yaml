@@ -1,0 +1,4 @@
+interface:
+  display_name: "Playwright Validation"
+  short_description: "Validate web behavior in a real browser"
+  default_prompt: "Use Playwright to validate this web task and report evidence."

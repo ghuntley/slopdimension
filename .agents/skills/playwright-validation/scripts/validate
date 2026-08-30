@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+playwright_bin="$(command -v playwright || true)"
+
+if [[ -z "$playwright_bin" ]] && command -v devenv >/dev/null && [[ -f devenv.nix ]] &&
+  [[ "${PLAYWRIGHT_VALIDATION_IN_DEVENV:-}" != "1" ]]; then
+  exec env PLAYWRIGHT_VALIDATION_IN_DEVENV=1 devenv shell -- "$0" "$@"
+fi
+
+if [[ -n "$playwright_bin" ]]; then
+  playwright_root="$(dirname "$(dirname "$playwright_bin")")"
+  export NODE_PATH="$playwright_root/lib/node_modules${NODE_PATH:+:$NODE_PATH}"
+elif ! node -e 'require.resolve("playwright")' >/dev/null 2>&1; then
+  echo "Playwright is unavailable. Enter the project environment or install the playwright package." >&2
+  exit 1
+fi
+
+exec node "$(dirname "$0")/validate.mjs" "$@"

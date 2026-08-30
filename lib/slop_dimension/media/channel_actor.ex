@@ -4,6 +4,8 @@ defmodule SlopDimension.Media.ChannelActor do
   alias SlopDimension.Media
   alias SlopDimension.Media.MessageMedia
 
+  @system_card_duration_ms 5_000
+
   def child_spec(channel) do
     %{
       id: {__MODULE__, channel.id},
@@ -19,12 +21,35 @@ defmodule SlopDimension.Media.ChannelActor do
   @impl true
   def init(channel) do
     Phoenix.PubSub.subscribe(SlopDimension.PubSub, Media.topic(channel.id))
-    send(self(), :drain)
-    {:ok, %{channel: channel, port: nil, publisher: SlopDimension.Media.Publisher.module()}}
+    send(self(), :connect_publisher)
+
+    {:ok,
+     %{
+       channel: channel,
+       publisher_handle: nil,
+       publisher_monitor: nil,
+       current: nil,
+       publisher: SlopDimension.Media.Publisher.module()
+     }}
   end
 
   @impl true
-  def handle_info(:drain, %{port: nil} = state) do
+  def handle_info(:connect_publisher, %{publisher_handle: nil} = state) do
+    case state.publisher.start_channel(self(), Media.publish_url(state.channel)) do
+      {:ok, handle} ->
+        monitor = if is_pid(handle), do: Process.monitor(handle)
+        send(self(), :drain)
+        {:noreply, %{state | publisher_handle: handle, publisher_monitor: monitor}}
+
+      {:error, reason} ->
+        reconnect_after_error(state, reason)
+    end
+  end
+
+  def handle_info(:connect_publisher, state), do: {:noreply, state}
+
+  def handle_info(:drain, %{publisher_handle: handle, current: nil} = state)
+      when not is_nil(handle) do
     case Media.next_for_delivery(state.channel.id) do
       %MessageMedia{} = media ->
         publish(media, :live, state)
@@ -44,72 +69,100 @@ defmodule SlopDimension.Media.ChannelActor do
 
   def handle_info(
         {:media_hidden, media},
-        %{port: {port, {:live, %MessageMedia{} = current}}} = state
+        %{current: {:live, playback_ref, %MessageMedia{} = current}} = state
       )
       when media.message_id == current.message_id do
-    state.publisher.stop(port)
+    state.publisher.interrupt(state.publisher_handle, playback_ref)
     Media.mark_delivered(state.channel.id, media.message_id)
     send(self(), :drain)
-    {:noreply, %{state | port: nil}}
+    {:noreply, %{state | current: nil}}
   end
 
   def handle_info(
         {:media_hidden, media},
-        %{port: {port, {:history, %MessageMedia{} = current, _cycle}}} = state
+        %{current: {:history, playback_ref, %MessageMedia{} = current, _cycle}} = state
       )
       when media.message_id == current.message_id do
-    state.publisher.stop(port)
+    state.publisher.interrupt(state.publisher_handle, playback_ref)
     send(self(), :drain)
-    {:noreply, %{state | port: nil}}
+    {:noreply, %{state | current: nil}}
   end
 
   def handle_info({:media_hidden, _media}, state), do: {:noreply, state}
 
-  def handle_info({:media_ready, _media}, %{port: {_port, :idle}} = state) do
-    state = stop_idle(state)
+  def handle_info({:media_ready, _media}, %{current: {:idle, playback_ref}} = state) do
+    state.publisher.interrupt(state.publisher_handle, playback_ref)
     send(self(), :drain)
-    {:noreply, state}
+    {:noreply, %{state | current: nil}}
   end
 
   def handle_info({:media_ready, _media}, state), do: {:noreply, state}
 
-  def handle_info({port, {:exit_status, status}}, %{port: {port, :idle}} = state) do
-    if status != 0,
-      do: Media.mark_stream_error(state.channel.id, "idle publisher exited with status #{status}")
-
-    Process.send_after(self(), :drain, 500)
-    {:noreply, %{state | port: nil}}
-  end
-
   def handle_info(
-        {port, {:exit_status, 0}},
-        %{port: {port, {:live, %MessageMedia{} = media}}} = state
+        {:media_publisher, handle, {:clip_complete, playback_ref}},
+        %{publisher_handle: handle, current: {:live, playback_ref, media}} = state
       ) do
     Media.mark_delivered(state.channel.id, media.message_id)
     send(self(), :drain)
-    {:noreply, %{state | port: nil}}
+    {:noreply, %{state | current: nil}}
   end
 
   def handle_info(
-        {port, {:exit_status, 0}},
-        %{port: {port, {:history, %MessageMedia{} = media, replay_cycle}}} = state
+        {:media_publisher, handle, {:clip_complete, playback_ref}},
+        %{publisher_handle: handle, current: {:history, playback_ref, media, replay_cycle}} =
+          state
       ) do
     Media.mark_replayed(state.channel.id, media.id, replay_cycle)
     send(self(), :drain)
-    {:noreply, %{state | port: nil}}
+    {:noreply, %{state | current: nil}}
   end
 
-  def handle_info({port, {:exit_status, status}}, %{port: {port, _current}} = state) do
-    Media.mark_stream_error(state.channel.id, "publisher exited with status #{status}")
-    Process.send_after(self(), :drain, 2_000)
-    {:noreply, %{state | port: nil}}
+  def handle_info(
+        {:media_publisher, handle, {:clip_complete, playback_ref}},
+        %{publisher_handle: handle, current: {:idle, playback_ref}} = state
+      ) do
+    send(self(), :drain)
+    {:noreply, %{state | current: nil}}
   end
 
-  def handle_info({_stale_port, {:exit_status, _status}}, state), do: {:noreply, state}
-  def handle_info({_port, {:data, _output}}, state), do: {:noreply, state}
+  def handle_info(
+        {:media_publisher, handle, {:clip_failed, playback_ref, reason}},
+        %{publisher_handle: handle, current: current} = state
+      ) do
+    if playback_ref == current_playback_ref(current) do
+      handle_clip_failure(current, reason, state)
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info(
+        {:media_publisher, handle, {:stream_failed, reason}},
+        %{publisher_handle: handle} = state
+      ) do
+    demonitor(state.publisher_monitor)
+    Media.mark_stream_error(state.channel.id, "publisher stream failed: #{inspect(reason)}")
+    Process.send_after(self(), :connect_publisher, 2_000)
+    {:noreply, %{state | publisher_handle: nil, publisher_monitor: nil, current: nil}}
+  end
+
+  def handle_info({:media_publisher, _stale_handle, _event}, state), do: {:noreply, state}
+
+  def handle_info(
+        {:DOWN, monitor, :process, handle, reason},
+        %{publisher_handle: handle, publisher_monitor: monitor} = state
+      ) do
+    Media.mark_stream_error(state.channel.id, "publisher process failed: #{inspect(reason)}")
+    Process.send_after(self(), :connect_publisher, 2_000)
+
+    {:noreply, %{state | publisher_handle: nil, publisher_monitor: nil, current: nil}}
+  end
+
+  def handle_info({:DOWN, _monitor, :process, _handle, _reason}, state), do: {:noreply, state}
 
   @impl true
-  def handle_cast(:drain, %{port: nil} = state) do
+  def handle_cast(:drain, %{publisher_handle: handle, current: nil} = state)
+      when not is_nil(handle) do
     send(self(), :drain)
     {:noreply, state}
   end
@@ -124,27 +177,34 @@ defmodule SlopDimension.Media.ChannelActor do
 
     with {:ok, path} <- path_result,
          true <- File.regular?(path) do
-      start_publisher(media, kind, path, state)
+      duration_ms =
+        if media.state == "failed",
+          do: @system_card_duration_ms,
+          else: media.duration_ms || @system_card_duration_ms
+
+      start_playback(media, kind, path, duration_ms, state)
     else
       _ -> unavailable_media(media, kind, state)
     end
   end
 
-  defp start_publisher(media, kind, path, state) do
-    case state.publisher.start(path, Media.publish_url(state.channel), false) do
-      {:ok, port} ->
+  defp start_playback(media, kind, path, duration_ms, state) do
+    playback_ref = make_ref()
+
+    case state.publisher.play(state.publisher_handle, playback_ref, path, duration_ms) do
+      :ok ->
         Media.mark_publishing(state.channel.id)
 
         current =
           case kind do
-            :live -> {:live, media}
-            {:history, replay_cycle} -> {:history, media, replay_cycle}
+            :live -> {:live, playback_ref, media}
+            {:history, replay_cycle} -> {:history, playback_ref, media, replay_cycle}
           end
 
-        {:noreply, %{state | port: {port, current}}}
+        {:noreply, %{state | current: current}}
 
       {:error, reason} ->
-        publisher_error(state, reason)
+        playback_error(state, reason)
     end
   end
 
@@ -167,34 +227,69 @@ defmodule SlopDimension.Media.ChannelActor do
   end
 
   defp publish_idle(state) do
-    case state.publisher.start(
+    playback_ref = make_ref()
+
+    case state.publisher.play(
+           state.publisher_handle,
+           playback_ref,
            Media.system_card_path(:idle),
-           Media.publish_url(state.channel),
-           true
+           @system_card_duration_ms
          ) do
-      {:ok, port} ->
+      :ok ->
         Media.mark_idle(state.channel.id)
-        {:noreply, %{state | port: {port, :idle}}}
+        {:noreply, %{state | current: {:idle, playback_ref}}}
 
       {:error, reason} ->
-        publisher_error(state, reason)
+        playback_error(state, reason)
     end
   end
 
-  defp stop_idle(%{port: {port, :idle}} = state) do
-    state.publisher.stop(port)
-    %{state | port: nil}
+  defp handle_clip_failure({:history, _ref, media, replay_cycle}, reason, state) do
+    Media.defer_replay(
+      state.channel.id,
+      media.id,
+      replay_cycle,
+      "historical feeder failed: #{inspect(reason)}"
+    )
+
+    Process.send_after(self(), :drain, 500)
+    {:noreply, %{state | current: nil}}
   end
 
-  defp publisher_error(state, reason) do
+  defp handle_clip_failure(_current, reason, state) do
+    Media.mark_stream_error(state.channel.id, "clip feeder failed: #{inspect(reason)}")
+    Process.send_after(self(), :drain, 2_000)
+    {:noreply, %{state | current: nil}}
+  end
+
+  defp current_playback_ref({:live, playback_ref, _media}), do: playback_ref
+  defp current_playback_ref({:history, playback_ref, _media, _cycle}), do: playback_ref
+  defp current_playback_ref({:idle, playback_ref}), do: playback_ref
+  defp current_playback_ref(_current), do: nil
+
+  defp reconnect_after_error(state, reason) do
+    Media.mark_stream_error(state.channel.id, "publisher failed: #{inspect(reason)}")
+    Process.send_after(self(), :connect_publisher, 2_000)
+    {:noreply, state}
+  end
+
+  defp playback_error(state, reason) do
     Media.mark_stream_error(state.channel.id, "publisher failed: #{inspect(reason)}")
     Process.send_after(self(), :drain, 2_000)
-    {:noreply, %{state | port: nil}}
+    {:noreply, %{state | current: nil}}
+  end
+
+  defp demonitor(nil), do: :ok
+
+  defp demonitor(monitor) do
+    Process.demonitor(monitor, [:flush])
+    :ok
   end
 
   @impl true
-  def terminate(_reason, %{port: {port, _current}, publisher: publisher}) do
-    publisher.stop(port)
+  def terminate(_reason, %{publisher_handle: handle, publisher: publisher})
+      when not is_nil(handle) do
+    publisher.stop(handle)
     :ok
   end
 

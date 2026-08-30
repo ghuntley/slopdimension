@@ -18,14 +18,24 @@ defmodule SlopDimensionWeb.Router do
     plug :accepts, ["json"]
   end
 
+  pipeline :public_media do
+    plug :accepts, ["html"]
+    plug :put_secure_browser_headers
+  end
+
   scope "/", SlopDimensionWeb do
     pipe_through :browser
 
     live "/", ChannelIndexLive, :index
     live "/channels/:slug", ChannelLive, :show
-    get "/media/hls/*path", MediaProxyController, :show
     get "/profile", ProfileController, :edit
     put "/profile", ProfileController, :update
+  end
+
+  scope "/", SlopDimensionWeb do
+    pipe_through :public_media
+
+    get "/media/hls/*path", MediaProxyController, :show
   end
 
   # Other scopes may use custom stacks.

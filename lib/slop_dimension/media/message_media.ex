@@ -17,6 +17,7 @@ defmodule SlopDimension.Media.MessageMedia do
     field :attempts, :integer, default: 0
     field :last_error, :string
     field :encoded_at, :utc_datetime
+    field :encoding_version, :integer, default: 2
     field :hidden_at, :utc_datetime
     field :replay_generation, :integer, default: 0
     field :replay_rank, :integer
@@ -42,6 +43,7 @@ defmodule SlopDimension.Media.MessageMedia do
       :attempts,
       :last_error,
       :encoded_at,
+      :encoding_version,
       :hidden_at,
       :replay_generation,
       :replay_rank,

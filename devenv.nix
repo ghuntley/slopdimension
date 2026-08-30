@@ -7,9 +7,16 @@
   # https://devenv.sh/packages/
   packages = [
     pkgs.ffmpeg
+    pkgs.inotify-tools
     pkgs.mediamtx
     pkgs.git
+    pkgs.nodejs
+    pkgs.playwright-test
+    pkgs.playwright-driver
   ];
+
+  env.PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
+  env.PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
 
   # https://devenv.sh/languages/
   languages.rust.enable = true;
@@ -26,6 +33,17 @@
   };
 
   # https://devenv.sh/scripts/
+  scripts.dev.exec = ''
+    set -eu
+    mkdir -p var/media
+    export MEDIA_ENABLED=true
+    export MEDIA_ENCODER_ENABLED=true
+    export MEDIA_COORDINATOR_ENABLED=true
+    devenv up -d
+    mix ecto.migrate
+    exec mix phx.server "$@"
+  '';
+
   scripts.hello.exec = ''
     echo hello from $GREET
   '';

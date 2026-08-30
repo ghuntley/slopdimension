@@ -29,6 +29,7 @@ defmodule SlopDimension.MediaEncodingTest do
     assert byte_size(media.checksum) == 64
     assert Path.wildcard(path <> ".*.tmp.mp4") == []
     assert Path.wildcard(path <> ".*.txt") == []
+    assert keyframe_count(path) >= 4
   end
 
   @tag :media_integration
@@ -49,5 +50,24 @@ defmodule SlopDimension.MediaEncodingTest do
     assert media.relative_path
     assert {:ok, path} = Media.archive_path(media)
     assert File.regular?(path)
+  end
+
+  defp keyframe_count(path) do
+    {output, 0} =
+      System.cmd(System.find_executable("ffprobe") || "ffprobe", [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "frame=key_frame",
+        "-of",
+        "csv=p=0",
+        path
+      ])
+
+    output
+    |> String.split("\n", trim: true)
+    |> Enum.count(&(&1 == "1"))
   end
 end

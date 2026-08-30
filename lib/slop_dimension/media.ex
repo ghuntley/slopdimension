@@ -8,6 +8,7 @@ defmodule SlopDimension.Media do
 
   @width 1280
   @height 720
+  @encoding_version 2
 
   def enabled?, do: Application.get_env(:slop_dimension, :media_enabled, false)
   def encoder_enabled?, do: Application.get_env(:slop_dimension, :media_encoder_enabled, false)
@@ -16,6 +17,7 @@ defmodule SlopDimension.Media do
     do: Application.get_env(:slop_dimension, :media_coordinator_enabled, false)
 
   def storage_required?, do: encoder_enabled?() or coordinator_enabled?()
+  def encoding_version, do: @encoding_version
   def topic(channel_id), do: "media:#{channel_id}"
 
   def duration_ms(body) when is_binary(body) do
@@ -47,7 +49,7 @@ defmodule SlopDimension.Media do
       })
     end)
     |> Oban.insert(:media_job, fn %{^message_key => message} ->
-      EncodeWorker.new(%{message_id: message.id})
+      EncodeWorker.new(%{message_id: message.id, encoding_version: @encoding_version})
     end)
   end
 
@@ -118,6 +120,12 @@ defmodule SlopDimension.Media do
               {:error, _step, reason, _changes} -> {:halt, {:error, reason}}
             end
 
+          %MessageMedia{encoding_version: version} when version < @encoding_version ->
+            case enqueue_encoding_upgrade(message) do
+              {:ok, _job} -> {:cont, :ok}
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+
           _media ->
             {:cont, :ok}
         end
@@ -156,8 +164,17 @@ defmodule SlopDimension.Media do
       on_conflict: :nothing,
       conflict_target: :message_id
     )
-    |> Oban.insert(:media_job, EncodeWorker.new(%{message_id: message.id}))
+    |> Oban.insert(
+      :media_job,
+      EncodeWorker.new(%{message_id: message.id, encoding_version: @encoding_version})
+    )
     |> Repo.transaction()
+  end
+
+  defp enqueue_encoding_upgrade(message) do
+    %{message_id: message.id, encoding_version: @encoding_version}
+    |> EncodeWorker.new()
+    |> Oban.insert()
   end
 
   defp seed_stream(channel_id) do
@@ -195,8 +212,12 @@ defmodule SlopDimension.Media do
     message = Message |> Repo.get!(message_id) |> Repo.preload(:channel)
 
     cond do
-      media.state in ["ready", "hidden"] and archive_exists?(media) -> :ok
-      true -> do_encode(media, message, attempt)
+      media.state in ["ready", "hidden"] and media.encoding_version >= @encoding_version and
+          archive_exists?(media) ->
+        :ok
+
+      true ->
+        do_encode(media, message, attempt)
     end
   end
 
@@ -206,15 +227,13 @@ defmodule SlopDimension.Media do
       fn {kind, text} ->
         path = system_card_path(kind)
 
-        unless File.regular?(path) do
-          :ok = File.mkdir_p(Path.dirname(path))
-          text_path = path <> ".txt"
-          temp = path <> ".tmp.mp4"
-          File.write!(text_path, "SLOP DIMENSION\n\n#{text}")
-          {_, 0} = run_ffmpeg(text_path, temp, 5_000)
-          :ok = File.rename(temp, path)
-          File.rm(text_path)
-        end
+        :ok = File.mkdir_p(Path.dirname(path))
+        text_path = path <> ".txt"
+        temp = path <> ".tmp.mp4"
+        File.write!(text_path, "SLOP DIMENSION\n\n#{text}")
+        {_, 0} = run_ffmpeg(text_path, temp, 5_000)
+        :ok = File.rename(temp, path)
+        File.rm(text_path)
       end
     )
 
@@ -283,6 +302,12 @@ defmodule SlopDimension.Media do
         "libx264",
         "-profile:v",
         "baseline",
+        "-g",
+        "30",
+        "-keyint_min",
+        "30",
+        "-sc_threshold",
+        "0",
         "-pix_fmt",
         "yuv420p",
         "-movflags",
@@ -354,6 +379,7 @@ defmodule SlopDimension.Media do
           width: @width,
           height: @height,
           encoded_at: now,
+          encoding_version: @encoding_version,
           last_error: nil
         })
         |> Repo.update!()
