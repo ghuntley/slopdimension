@@ -46,16 +46,6 @@ config :slop_dimension, SlopDimension.Jido,
      worker_opts: [debug: false]}
   ]
 
-moderation_model =
-  case System.get_env("MODERATION_MODEL") do
-    value when is_binary(value) -> if(String.trim(value) == "", do: nil, else: String.trim(value))
-    _value -> nil
-  end
-
-if moderation_model do
-  config :jido_ai, model_aliases: %{moderation_fast: moderation_model}
-end
-
 media_archive_root =
   System.get_env("MEDIA_ARCHIVE_ROOT") ||
     if(config_env() == :prod and (media_encoder_enabled or media_coordinator_enabled),
@@ -159,11 +149,19 @@ if config_env() == :prod do
       _other -> raise "MODERATION_QUEUE_KEY must be a base64-encoded 32-byte key"
     end
 
-  if is_nil(moderation_model) do
-    raise "environment variable MODERATION_MODEL is missing"
-  end
-
   config :slop_dimension, moderation_queue_key: moderation_queue_key
+
+  inference_credential_key =
+    System.get_env("INFERENCE_CREDENTIAL_KEY") ||
+      raise "environment variable INFERENCE_CREDENTIAL_KEY is missing"
+
+  inference_credential_key =
+    case Base.decode64(inference_credential_key) do
+      {:ok, key} when byte_size(key) == 32 -> key
+      _other -> raise "INFERENCE_CREDENTIAL_KEY must be a base64-encoded 32-byte key"
+    end
+
+  config :slop_dimension, inference_credential_key: inference_credential_key
 
   database_url =
     System.get_env("DATABASE_URL") ||

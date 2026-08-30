@@ -6,6 +6,10 @@ defmodule SlopDimensionWeb.AdminLive do
 
   @impl true
   def mount(_params, _session, socket) do
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(SlopDimension.PubSub, "admin:moderation_inference")
+    end
+
     {:ok, socket |> assign(:audit_filter, "") |> load()}
   end
 
@@ -104,8 +108,47 @@ defmodule SlopDimensionWeb.AdminLive do
      )}
   end
 
+  def handle_event("start-inference-login", %{"inference" => %{"model" => model}}, socket) do
+    result = Moderation.start_inference_login(admin(socket), model)
+    {:noreply, result_flash(load(socket), result, "Device login started.")}
+  end
+
+  def handle_event("cancel-inference-login", _params, socket) do
+    result = Moderation.cancel_inference_login(admin(socket))
+    {:noreply, result_flash(load(socket), result, "Device login cancelled.")}
+  end
+
+  def handle_event("change-inference-model", %{"inference" => %{"model" => model}}, socket) do
+    result = Moderation.change_inference_model(admin(socket), model)
+    {:noreply, result_flash(load(socket), result, "Inference model verified and updated.")}
+  end
+
+  def handle_event("disconnect-inference", _params, socket) do
+    case Moderation.disconnect_inference(admin(socket)) do
+      {:ok, :ok} ->
+        {:noreply, load(socket) |> put_flash(:info, "Codex inference disconnected.")}
+
+      {:ok, {:error, :revocation_failed}} ->
+        {:noreply,
+         load(socket)
+         |> put_flash(
+           :error,
+           "Local credentials were erased, but remote revocation could not be confirmed."
+         )}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, error_text(reason))}
+    end
+  end
+
+  @impl true
+  def handle_info({:moderation_inference_updated, _status}, socket) do
+    {:noreply, load(socket)}
+  end
+
   defp load(socket) do
     channels = Chat.list_all_channels()
+    inference = Moderation.inference_status()
 
     socket
     |> assign(:stats, Chat.stats())
@@ -121,6 +164,9 @@ defmodule SlopDimensionWeb.AdminLive do
     |> assign(:rate_activity, Moderation.rate_limit_activity())
     |> assign(:moderation_operations, Moderation.moderation_operations())
     |> assign(:moderation_decisions, Moderation.recent_moderation_decisions())
+    |> assign(:inference, inference)
+    |> assign(:inference_models, Moderation.inference_models())
+    |> assign(:inference_form, to_form(%{"model" => inference.model}, as: :inference))
     |> assign(:media, Media.list_media())
     |> assign(:media_operations, Media.operations())
     |> assign(:admin_form, to_form(%{"email" => "", "password" => ""}, as: "admin"))
@@ -138,6 +184,7 @@ defmodule SlopDimensionWeb.AdminLive do
   end
 
   defp result_flash(socket, {:ok, _}, message), do: put_flash(socket, :info, message)
+  defp result_flash(socket, :ok, message), do: put_flash(socket, :info, message)
 
   defp result_flash(socket, {:error, reason}, _message),
     do: put_flash(socket, :error, error_text(reason))
@@ -195,6 +242,9 @@ defmodule SlopDimensionWeb.AdminLive do
             <.moderation_panel
               operations={@moderation_operations}
               decisions={@moderation_decisions}
+              inference={@inference}
+              inference_models={@inference_models}
+              inference_form={@inference_form}
             />
         <% end %>
       </div>
@@ -511,10 +561,165 @@ defmodule SlopDimensionWeb.AdminLive do
 
   attr :operations, :map, required: true
   attr :decisions, :list, required: true
+  attr :inference, :map, required: true
+  attr :inference_models, :list, required: true
+  attr :inference_form, Phoenix.HTML.Form, required: true
 
   defp moderation_panel(assigns) do
     ~H"""
     <section id="admin-moderation" class="mt-8 space-y-4">
+      <article
+        id="inference-configuration"
+        class="overflow-hidden rounded-3xl border border-cyan-400/20 bg-[radial-gradient(circle_at_top_left,rgba(34,211,238,0.12),transparent_45%),linear-gradient(145deg,rgba(15,23,42,0.98),rgba(2,6,23,0.98))] shadow-2xl shadow-cyan-950/20"
+      >
+        <div class="grid gap-8 p-6 lg:grid-cols-[1.2fr_0.8fr] lg:p-8">
+          <div>
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="inline-flex size-10 items-center justify-center rounded-2xl bg-cyan-400/10 text-cyan-300 ring-1 ring-cyan-300/20">
+                <.icon name="hero-bolt" class="size-5" />
+              </span>
+              <div>
+                <p class="text-xs font-bold uppercase tracking-[0.24em] text-cyan-300">
+                  Inference provider
+                </p>
+                <h2 class="mt-1 text-2xl font-black text-white">OpenAI Codex subscription</h2>
+              </div>
+              <span class={[
+                "ml-auto rounded-full px-3 py-1 text-xs font-bold ring-1",
+                @inference.connected && "bg-emerald-400/10 text-emerald-300 ring-emerald-300/20",
+                !@inference.connected && "bg-amber-400/10 text-amber-300 ring-amber-300/20"
+              ]}>
+                {if(@inference.connected, do: "Connected", else: "Disconnected")}
+              </span>
+            </div>
+
+            <p class="mt-5 max-w-2xl text-sm leading-6 text-slate-400">
+              Every nickname and message is classified through this connection before it can be
+              persisted or broadcast. Provider failures remain fail-closed in the encrypted pending queue.
+            </p>
+
+            <div
+              :if={@inference.login}
+              id="codex-device-login"
+              class="mt-6 rounded-2xl border border-cyan-300/20 bg-slate-950/70 p-5"
+            >
+              <p class="text-sm font-semibold text-white">
+                Finish signing in with your ChatGPT account
+              </p>
+              <div class="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center">
+                <code
+                  id="codex-device-code"
+                  class="rounded-xl bg-cyan-300 px-5 py-3 text-center font-mono text-2xl font-black tracking-[0.2em] text-slate-950"
+                >{@inference.login.user_code}</code>
+                <div class="space-y-2 text-sm">
+                  <.link
+                    id="codex-device-verification-link"
+                    href={@inference.login.verification_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    class="inline-flex items-center gap-2 font-bold text-cyan-300 transition hover:text-cyan-200"
+                  >
+                    Open ChatGPT device login
+                    <.icon name="hero-arrow-top-right-on-square" class="size-4" />
+                  </.link>
+                  <p class="text-slate-500">The code expires at {@inference.login.expires_at} UTC.</p>
+                </div>
+              </div>
+              <button
+                id="cancel-inference-login"
+                type="button"
+                phx-click="cancel-inference-login"
+                class="mt-5 rounded-xl border border-slate-700 px-4 py-2 text-sm font-semibold text-slate-300 transition hover:border-rose-400/60 hover:text-rose-300"
+              >
+                Cancel device login
+              </button>
+            </div>
+
+            <.form
+              :if={!@inference.connected && is_nil(@inference.login)}
+              for={@inference_form}
+              id="inference-connect-form"
+              phx-submit="start-inference-login"
+              class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-end"
+            >
+              <.input
+                field={@inference_form[:model]}
+                type="select"
+                label="Moderation model"
+                options={Enum.map(@inference_models, &{inference_model_label(&1), &1})}
+                class="block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/20"
+              />
+              <button
+                id="start-inference-login"
+                class="mb-px inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-cyan-300 px-5 py-2.5 text-sm font-black text-slate-950 transition hover:-translate-y-0.5 hover:bg-cyan-200 disabled:cursor-wait disabled:opacity-60"
+                phx-disable-with="Requesting code…"
+              >
+                <.icon name="hero-link" class="size-4" /> Connect with device code
+              </button>
+            </.form>
+
+            <.form
+              :if={@inference.connected}
+              for={@inference_form}
+              id="inference-model-form"
+              phx-submit="change-inference-model"
+              class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-end"
+            >
+              <.input
+                field={@inference_form[:model]}
+                type="select"
+                label="Active moderation model"
+                options={Enum.map(@inference_models, &{inference_model_label(&1), &1})}
+                class="block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/20"
+              />
+              <button
+                id="save-inference-model"
+                class="mb-px min-h-11 rounded-xl border border-cyan-300/30 px-5 py-2.5 text-sm font-bold text-cyan-200 transition hover:border-cyan-300 hover:bg-cyan-300/10 disabled:cursor-wait disabled:opacity-60"
+                phx-disable-with="Verifying…"
+              >
+                Verify and use model
+              </button>
+            </.form>
+          </div>
+
+          <aside class="rounded-2xl border border-slate-800 bg-slate-950/60 p-5">
+            <h3 class="text-sm font-bold text-white">Connection health</h3>
+            <dl id="inference-status" class="mt-4 space-y-4 text-sm">
+              <div>
+                <dt class="text-slate-500">Model</dt>
+                <dd class="mt-1 font-mono text-slate-200">{@inference.model}</dd>
+              </div>
+              <div>
+                <dt class="text-slate-500">Last verified</dt>
+                <dd class="mt-1 text-slate-200">
+                  {@inference.last_verified_at || "Not yet verified"}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-slate-500">Credential refresh</dt>
+                <dd class="mt-1 text-slate-200">{@inference.last_refreshed_at || "Not available"}</dd>
+              </div>
+              <div :if={@inference.last_error_code}>
+                <dt class="text-slate-500">Last error</dt>
+                <dd class="mt-1 text-rose-300">
+                  {humanize_inference_error(@inference.last_error_code)}
+                </dd>
+              </div>
+            </dl>
+            <button
+              :if={@inference.connected}
+              id="disconnect-inference"
+              type="button"
+              phx-click="disconnect-inference"
+              data-confirm="Disconnect Codex and erase the stored credentials? Moderation will remain fail-closed until another account is connected."
+              class="mt-6 w-full rounded-xl border border-rose-400/30 px-4 py-2.5 text-sm font-bold text-rose-300 transition hover:border-rose-400 hover:bg-rose-400/10"
+            >
+              Disconnect and revoke
+            </button>
+          </aside>
+        </div>
+      </article>
+
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <.metric label="Pending checks" value={@operations.pending_count} />
         <.metric label="Pool available" value={@operations.pool.available} />
@@ -572,6 +777,15 @@ defmodule SlopDimensionWeb.AdminLive do
       </p>
     </section>
     """
+  end
+
+  defp inference_model_label("gpt-5.6-luna"), do: "GPT-5.6 Luna · fastest"
+  defp inference_model_label("gpt-5.6-terra"), do: "GPT-5.6 Terra · balanced"
+  defp inference_model_label("gpt-5.6-sol"), do: "GPT-5.6 Sol · highest quality"
+  defp inference_model_label(model), do: model
+
+  defp humanize_inference_error(error) do
+    error |> to_string() |> String.replace("_", " ")
   end
 
   attr :media, :list, required: true

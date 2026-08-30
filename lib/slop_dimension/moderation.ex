@@ -4,7 +4,21 @@ defmodule SlopDimension.Moderation do
   alias Ecto.Multi
   alias SlopDimension.Accounts.Admin
   alias SlopDimension.Chat.{Channel, Message}
-  alias SlopDimension.Moderation.{AuditEvent, Ban, ClassifierStats, RateLimiter}
+
+  alias SlopDimension.Moderation.{
+    AuditEvent,
+    Ban,
+    ClassifierStats,
+    EncryptedInferenceCredential,
+    InferenceConfig,
+    InferenceCredentials,
+    InferenceLoginAttempt,
+    InferenceLoginWorker,
+    RateLimiter
+  }
+
+  @inference_connection_test_timeout 30_000
+
   alias SlopDimension.Repo
   alias SlopDimension.Media
   alias SlopDimension.Media.{EncodeWorker, MessageMedia}
@@ -86,6 +100,223 @@ defmodule SlopDimension.Moderation do
     |> limit(^limit)
     |> Repo.all()
   end
+
+  def inference_models, do: InferenceConfig.models()
+
+  def inference_status do
+    config = Repo.get_by(InferenceConfig, singleton: true)
+
+    attempt =
+      InferenceLoginAttempt
+      |> where([attempt], attempt.status in ["pending", "testing"])
+      |> order_by([attempt], desc: attempt.inserted_at, desc: attempt.id)
+      |> first()
+      |> Repo.one()
+
+    %{
+      connected: not is_nil(config) and InferenceConfig.connected?(config),
+      provider: "openai_codex",
+      model: if(config, do: config.model, else: hd(InferenceConfig.models())),
+      credential_expires_at: config && config.credential_expires_at,
+      last_verified_at: config && config.last_verified_at,
+      last_refreshed_at: config && config.last_refreshed_at,
+      last_error_code: config && config.last_error_code,
+      login: public_login_attempt(attempt)
+    }
+  end
+
+  def start_inference_login(%Admin{enabled: true} = admin, model)
+      when model in ~w(gpt-5.6-luna gpt-5.6-terra gpt-5.6-sol) do
+    oauth = inference_oauth()
+
+    with {:ok, device} <- oauth.request_device_code(),
+         {:ok, attempt} <- persist_inference_login(admin, model, device) do
+      broadcast_inference_status()
+      {:ok, attempt}
+    end
+  end
+
+  def start_inference_login(%Admin{enabled: true}, _model), do: {:error, :invalid_model}
+  def start_inference_login(%Admin{}, _model), do: {:error, :unauthorized}
+
+  def cancel_inference_login(%Admin{enabled: true} = admin) do
+    if enabled_admin(Repo, admin.id) do
+      now = DateTime.utc_now(:second)
+
+      {count, _rows} =
+        InferenceLoginAttempt
+        |> where([attempt], attempt.status in ["pending", "testing"])
+        |> Repo.update_all(
+          set: [
+            status: "cancelled",
+            device_auth_id: nil,
+            user_code: nil,
+            verification_url: nil,
+            error_code: nil,
+            updated_at: now
+          ]
+        )
+
+      broadcast_inference_status()
+      if count > 0, do: :ok, else: {:error, :no_active_login}
+    else
+      {:error, :unauthorized}
+    end
+  end
+
+  def cancel_inference_login(%Admin{}), do: {:error, :unauthorized}
+
+  def get_active_inference_login(id) do
+    case Repo.get(InferenceLoginAttempt, id) do
+      %InferenceLoginAttempt{status: "pending"} = attempt ->
+        if DateTime.compare(attempt.expires_at, DateTime.utc_now(:second)) == :gt do
+          {:ok, attempt}
+        else
+          fail_inference_login(attempt, :expired)
+          {:error, :expired}
+        end
+
+      %InferenceLoginAttempt{} ->
+        {:error, :inactive}
+
+      nil ->
+        {:error, :not_found}
+    end
+  end
+
+  def slow_inference_login(%InferenceLoginAttempt{} = attempt) do
+    interval = min(attempt.interval_seconds + 5, 60)
+
+    case attempt
+         |> InferenceLoginAttempt.changeset(%{interval_seconds: interval})
+         |> Repo.update() do
+      {:ok, _attempt} -> {:snooze, interval}
+      {:error, _changeset} -> {:error, :inference_login_unavailable}
+    end
+  end
+
+  def fail_inference_login(%InferenceLoginAttempt{} = attempt, reason) do
+    status = if reason == :expired, do: "expired", else: "failed"
+
+    _result =
+      attempt
+      |> InferenceLoginAttempt.changeset(%{
+        status: status,
+        device_auth_id: nil,
+        user_code: nil,
+        verification_url: nil,
+        error_code: inference_error_code(reason)
+      })
+      |> Repo.update()
+
+    broadcast_inference_status()
+    :ok
+  end
+
+  def complete_inference_login(%InferenceLoginAttempt{} = attempt, credentials) do
+    provider = inference_provider()
+
+    with %Admin{enabled: true} = admin <- Repo.get(Admin, attempt.admin_id),
+         {:ok, decision} <-
+           provider.classify("System Check", "Hello, everyone!", attempt.model, credentials,
+             timeout: @inference_connection_test_timeout
+           ),
+         true <- decision.outcome == :allowed,
+         {:ok, expires_at} <- InferenceCredentials.credential_expiry(credentials),
+         {:ok, _config} <- activate_inference(attempt, admin, credentials, expires_at) do
+      broadcast_inference_status()
+      :ok
+    else
+      _other ->
+        _revocation = inference_oauth().revoke(credentials)
+        {:error, :connection_test_failed}
+    end
+  end
+
+  def change_inference_model(%Admin{enabled: true} = admin, model)
+      when model in ~w(gpt-5.6-luna gpt-5.6-terra gpt-5.6-sol) do
+    provider = inference_provider()
+
+    with {:ok, %{credentials: credentials}} <- InferenceCredentials.fetch_active(),
+         {:ok, decision} <-
+           provider.classify("System Check", "Hello, everyone!", model, credentials,
+             timeout: @inference_connection_test_timeout
+           ),
+         true <- decision.outcome == :allowed,
+         {:ok, config} <- update_inference_model(admin, model) do
+      broadcast_inference_status()
+      {:ok, config}
+    else
+      false -> {:error, :connection_test_failed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def change_inference_model(%Admin{enabled: true}, _model), do: {:error, :invalid_model}
+  def change_inference_model(%Admin{}, _model), do: {:error, :unauthorized}
+
+  def disconnect_inference(%Admin{enabled: true} = admin) do
+    result =
+      Repo.transaction(fn ->
+        current_admin = enabled_admin(Repo, admin.id)
+
+        config =
+          Repo.one(
+            from config in InferenceConfig,
+              where: config.singleton == true,
+              lock: "FOR UPDATE"
+          )
+
+        with %Admin{} = current_admin <- current_admin,
+             %InferenceConfig{} <- config,
+             true <- InferenceConfig.connected?(config),
+             {:ok, credentials} <- InferenceCredentials.decrypt(config) do
+          revocation = inference_oauth().revoke(credentials)
+
+          changes = %{
+            credential_ciphertext: nil,
+            credential_nonce: nil,
+            credential_auth_tag: nil,
+            credential_key_version: nil,
+            credential_expires_at: nil,
+            last_error_code: nil
+          }
+
+          with {:ok, updated} <- config |> InferenceConfig.changeset(changes) |> Repo.update(),
+               {:ok, _audit} <-
+                 insert_audit(
+                   Repo,
+                   current_admin,
+                   "inference.disconnected",
+                   "moderation_inference_config",
+                   updated.id,
+                   "Disconnected from the admin console",
+                   %{
+                     "provider" => updated.provider,
+                     "model" => updated.model,
+                     "revocation" => if(revocation == :ok, do: "succeeded", else: "failed")
+                   }
+                 ) do
+            {:ok, revocation}
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        else
+          _other -> Repo.rollback(:inference_not_connected)
+        end
+      end)
+
+    case result do
+      {:ok, {:ok, revocation}} ->
+        broadcast_inference_status()
+        {:ok, revocation}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def disconnect_inference(%Admin{}), do: {:error, :unauthorized}
 
   def list_audit_events(limit \\ 100, filter \\ "") do
     query = AuditEvent
@@ -333,6 +564,209 @@ defmodule SlopDimension.Moderation do
       metadata: metadata
     })
     |> repo.insert()
+  end
+
+  defp persist_inference_login(admin, model, device) do
+    now = DateTime.utc_now(:second)
+
+    Multi.new()
+    |> Multi.run(:admin, fn repo, _changes ->
+      case enabled_admin(repo, admin.id) do
+        %Admin{} = current_admin -> {:ok, current_admin}
+        nil -> {:error, :unauthorized}
+      end
+    end)
+    |> Multi.update_all(
+      :cancel_previous,
+      where(InferenceLoginAttempt, [attempt], attempt.status in ["pending", "testing"]),
+      set: [
+        status: "cancelled",
+        device_auth_id: nil,
+        user_code: nil,
+        verification_url: nil,
+        updated_at: now
+      ]
+    )
+    |> Multi.insert(
+      :attempt,
+      %InferenceLoginAttempt{admin_id: admin.id}
+      |> InferenceLoginAttempt.changeset(%{
+        model: model,
+        status: "pending",
+        device_auth_id: device.device_auth_id,
+        user_code: device.user_code,
+        verification_url: device.verification_url,
+        interval_seconds: device.interval_seconds,
+        expires_at: DateTime.add(now, 15, :minute)
+      })
+    )
+    |> Oban.insert(:login_job, fn %{attempt: attempt} ->
+      InferenceLoginWorker.new(%{attempt_id: attempt.id},
+        unique: [period: 900, fields: [:worker, :args]]
+      )
+    end)
+    |> Repo.transaction()
+    |> unwrap(:attempt)
+  end
+
+  defp activate_inference(attempt, admin, credentials, expires_at) do
+    now = DateTime.utc_now(:second)
+    encrypted = EncryptedInferenceCredential.encrypt(credentials)
+
+    Repo.transaction(fn ->
+      locked_attempt =
+        Repo.one(
+          from item in InferenceLoginAttempt,
+            where: item.id == ^attempt.id and item.status == "pending",
+            lock: "FOR UPDATE"
+        )
+
+      current_admin = Repo.get(Admin, admin.id)
+
+      if locked_attempt && current_admin && current_admin.enabled do
+        config =
+          Repo.one(
+            from config in InferenceConfig,
+              where: config.singleton == true,
+              lock: "FOR UPDATE"
+          ) || %InferenceConfig{}
+
+        attrs =
+          Map.merge(encrypted, %{
+            model: attempt.model,
+            credential_expires_at: expires_at,
+            last_verified_at: now,
+            last_refreshed_at: now,
+            last_error_code: nil
+          })
+
+        with {:ok, config} <-
+               config |> InferenceConfig.changeset(attrs) |> Repo.insert_or_update(),
+             {:ok, _attempt} <-
+               locked_attempt
+               |> InferenceLoginAttempt.changeset(%{
+                 status: "connected",
+                 device_auth_id: nil,
+                 user_code: nil,
+                 verification_url: nil,
+                 error_code: nil
+               })
+               |> Repo.update(),
+             {:ok, _audit} <-
+               insert_audit(
+                 Repo,
+                 current_admin,
+                 "inference.connected",
+                 "moderation_inference_config",
+                 config.id,
+                 "Connected from the admin console",
+                 %{"provider" => config.provider, "model" => config.model}
+               ) do
+          config
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      else
+        Repo.rollback(:login_no_longer_authorized)
+      end
+    end)
+  end
+
+  defp update_inference_model(admin, model) do
+    Multi.new()
+    |> Multi.run(:admin, fn repo, _changes ->
+      case enabled_admin(repo, admin.id) do
+        %Admin{} = current_admin -> {:ok, current_admin}
+        nil -> {:error, :unauthorized}
+      end
+    end)
+    |> Multi.run(:config, fn repo, _changes ->
+      config =
+        repo.one(
+          from config in InferenceConfig,
+            where: config.singleton == true,
+            lock: "FOR UPDATE"
+        )
+
+      if config && InferenceConfig.connected?(config) do
+        config
+        |> InferenceConfig.changeset(%{model: model, last_error_code: nil})
+        |> repo.update()
+      else
+        {:error, :inference_not_connected}
+      end
+    end)
+    |> Multi.run(:audit, fn repo, %{admin: current_admin, config: config} ->
+      insert_audit(
+        repo,
+        current_admin,
+        "inference.model_changed",
+        "moderation_inference_config",
+        config.id,
+        "Changed from the admin console",
+        %{"provider" => config.provider, "model" => config.model}
+      )
+    end)
+    |> Repo.transaction()
+    |> unwrap(:config)
+  end
+
+  defp public_login_attempt(nil), do: nil
+
+  defp public_login_attempt(attempt) do
+    %{
+      id: attempt.id,
+      model: attempt.model,
+      status: attempt.status,
+      user_code: attempt.user_code,
+      verification_url: attempt.verification_url,
+      interval_seconds: attempt.interval_seconds,
+      expires_at: attempt.expires_at,
+      error_code: attempt.error_code
+    }
+  end
+
+  defp inference_oauth do
+    Application.get_env(
+      :slop_dimension,
+      :inference_oauth_client,
+      SlopDimension.Moderation.InferenceOAuth
+    )
+  end
+
+  defp enabled_admin(repo, id) do
+    repo.one(from admin in Admin, where: admin.id == ^id and admin.enabled == true)
+  end
+
+  defp inference_provider do
+    Application.get_env(
+      :slop_dimension,
+      :inference_provider_client,
+      SlopDimension.Moderation.InferenceProvider
+    )
+  end
+
+  defp inference_error_code(reason)
+       when reason in [
+              :connection_test_failed,
+              :device_login_failed,
+              :invalid_oauth_response,
+              :missing_chatgpt_account,
+              :missing_token_expiry,
+              :oauth_unavailable,
+              :token_exchange_failed
+            ],
+       do: Atom.to_string(reason)
+
+  defp inference_error_code(:expired), do: nil
+  defp inference_error_code(_reason), do: "inference_login_failed"
+
+  defp broadcast_inference_status do
+    Phoenix.PubSub.broadcast(
+      SlopDimension.PubSub,
+      "admin:moderation_inference",
+      {:moderation_inference_updated, inference_status()}
+    )
   end
 
   defp default_expiry(attrs) do

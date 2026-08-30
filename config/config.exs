@@ -34,6 +34,7 @@ config :slop_dimension,
   media_hls_base_path: "/media/hls/channels",
   media_font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
   moderation_queue_key: :crypto.hash(:sha256, "development-moderation-queue-key"),
+  inference_credential_key: :crypto.hash(:sha256, "development-inference-credential-key"),
   user_notifier: SlopDimension.Accounts.ResendNotifier
 
 config :slop_dimension, SlopDimension.Accounts.ResendNotifier,
