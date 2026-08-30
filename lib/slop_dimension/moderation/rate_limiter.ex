@@ -14,6 +14,9 @@ defmodule SlopDimension.Moderation.RateLimiter do
 
   def activity, do: GenServer.call(__MODULE__, :activity)
 
+  @doc false
+  def reset, do: GenServer.call(__MODULE__, :reset)
+
   @impl true
   def init(_opts), do: {:ok, %{buckets: %{}, rejections: []}}
 
@@ -48,6 +51,8 @@ defmodule SlopDimension.Moderation.RateLimiter do
     state = %{state | buckets: buckets}
     {:reply, %{active_buckets: map_size(buckets), rejections: state.rejections}, state}
   end
+
+  def handle_call(:reset, _from, _state), do: {:reply, :ok, %{buckets: %{}, rejections: []}}
 
   defp limits(:message), do: @message_limit
   defp limits(:channel), do: @channel_limit

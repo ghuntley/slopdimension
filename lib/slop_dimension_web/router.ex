@@ -76,6 +76,7 @@ defmodule SlopDimensionWeb.Router do
       live "/admins", AdminLive, :admins
       live "/audit", AdminLive, :audit
       live "/media", AdminLive, :media
+      live "/moderation", AdminLive, :moderation
     end
 
     get "/media/:id", MediaArchiveController, :show

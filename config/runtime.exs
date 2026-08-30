@@ -31,6 +31,31 @@ media_encoder_enabled =
 media_coordinator_enabled =
   System.get_env("MEDIA_COORDINATOR_ENABLED", to_string(media_enabled)) in ~w(true 1)
 
+moderation_worker_enabled =
+  System.get_env("MODERATION_WORKER_ENABLED", to_string(config_env() != :test)) in ~w(true 1)
+
+moderation_pool_size = String.to_integer(System.get_env("MODERATION_POOL_SIZE", "4"))
+moderation_pool_overflow = String.to_integer(System.get_env("MODERATION_POOL_OVERFLOW", "4"))
+
+config :slop_dimension, SlopDimension.Jido,
+  agent_pools: [
+    {:content_moderators, SlopDimension.Moderation.ClassifierAgent,
+     size: moderation_pool_size,
+     max_overflow: moderation_pool_overflow,
+     strategy: :fifo,
+     worker_opts: [debug: false]}
+  ]
+
+moderation_model =
+  case System.get_env("MODERATION_MODEL") do
+    value when is_binary(value) -> if(String.trim(value) == "", do: nil, else: String.trim(value))
+    _value -> nil
+  end
+
+if moderation_model do
+  config :jido_ai, model_aliases: %{moderation_fast: moderation_model}
+end
+
 media_archive_root =
   System.get_env("MEDIA_ARCHIVE_ROOT") ||
     if(config_env() == :prod and (media_encoder_enabled or media_coordinator_enabled),
@@ -56,12 +81,39 @@ config :slop_dimension,
   media_font_path:
     System.get_env("MEDIA_FONT_PATH", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 
+oban_queues =
+  []
+  |> then(fn queues ->
+    if media_encoder_enabled,
+      do:
+        Keyword.put(
+          queues,
+          :media,
+          String.to_integer(System.get_env("MEDIA_ENCODER_CONCURRENCY", "4"))
+        ),
+      else: queues
+  end)
+  |> then(fn queues ->
+    if moderation_worker_enabled,
+      do:
+        Keyword.put(
+          queues,
+          :moderation,
+          String.to_integer(System.get_env("MODERATION_CONCURRENCY", "2"))
+        ),
+      else: queues
+  end)
+
+oban_plugins =
+  if moderation_worker_enabled,
+    do: [
+      {Oban.Plugins.Cron, crontab: [{"* * * * *", SlopDimension.Moderation.PendingExpiryWorker}]}
+    ],
+    else: []
+
 config :slop_dimension, Oban,
-  queues:
-    if(media_encoder_enabled,
-      do: [media: String.to_integer(System.get_env("MEDIA_ENCODER_CONCURRENCY", "4"))],
-      else: false
-    )
+  queues: if(oban_queues == [], do: false, else: oban_queues),
+  plugins: oban_plugins
 
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
@@ -86,6 +138,22 @@ if config_env() == :prod do
       raise "environment variable IP_HASH_SECRET is missing"
 
   config :slop_dimension, ip_hash_secret: ip_hash_secret
+
+  moderation_queue_key =
+    System.get_env("MODERATION_QUEUE_KEY") ||
+      raise "environment variable MODERATION_QUEUE_KEY is missing"
+
+  moderation_queue_key =
+    case Base.decode64(moderation_queue_key) do
+      {:ok, key} when byte_size(key) == 32 -> key
+      _other -> raise "MODERATION_QUEUE_KEY must be a base64-encoded 32-byte key"
+    end
+
+  if is_nil(moderation_model) do
+    raise "environment variable MODERATION_MODEL is missing"
+  end
+
+  config :slop_dimension, moderation_queue_key: moderation_queue_key
 
   database_url =
     System.get_env("DATABASE_URL") ||

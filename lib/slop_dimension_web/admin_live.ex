@@ -119,6 +119,8 @@ defmodule SlopDimensionWeb.AdminLive do
       Moderation.list_audit_events(100, Map.get(socket.assigns, :audit_filter, ""))
     )
     |> assign(:rate_activity, Moderation.rate_limit_activity())
+    |> assign(:moderation_operations, Moderation.moderation_operations())
+    |> assign(:moderation_decisions, Moderation.recent_moderation_decisions())
     |> assign(:media, Media.list_media())
     |> assign(:media_operations, Media.operations())
     |> assign(:admin_form, to_form(%{"email" => "", "password" => ""}, as: "admin"))
@@ -189,6 +191,11 @@ defmodule SlopDimensionWeb.AdminLive do
             <.audit_panel events={@audit_events} filter={@audit_filter} />
           <% :media -> %>
             <.media_panel media={@media} operations={@media_operations} />
+          <% :moderation -> %>
+            <.moderation_panel
+              operations={@moderation_operations}
+              decisions={@moderation_decisions}
+            />
         <% end %>
       </div>
     </Layouts.app>
@@ -498,8 +505,74 @@ defmodule SlopDimensionWeb.AdminLive do
       {"Bans", ~p"/admin/bans"},
       {"Admins", ~p"/admin/admins"},
       {"Media", ~p"/admin/media"},
+      {"AI moderation", ~p"/admin/moderation"},
       {"Audit", ~p"/admin/audit"}
     ]
+
+  attr :operations, :map, required: true
+  attr :decisions, :list, required: true
+
+  defp moderation_panel(assigns) do
+    ~H"""
+    <section id="admin-moderation" class="mt-8 space-y-4">
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <.metric label="Pending checks" value={@operations.pending_count} />
+        <.metric label="Pool available" value={@operations.pool.available} />
+        <.metric label="Pool checked out" value={@operations.pool.checked_out} />
+        <.metric label="Classifier errors" value={@operations.runtime.errors} />
+      </div>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <.metric
+          label="Average classifier latency · ms"
+          value={@operations.runtime.average_duration_ms}
+        />
+        <.metric
+          label="Oldest pending · seconds"
+          value={@operations.oldest_pending_age_seconds}
+        />
+      </div>
+      <div id="moderation-category-counts" class="flex flex-wrap gap-2">
+        <span
+          :for={{{outcome, category}, count} <- @operations.decisions}
+          class="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs text-slate-300"
+        >
+          {outcome} · {category} · {count}
+        </span>
+      </div>
+      <div class="overflow-hidden rounded-2xl border border-slate-800">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-slate-900 text-slate-400">
+            <tr>
+              <th class="p-3">Time</th><th class="p-3">Outcome</th><th class="p-3">Category</th><th class="p-3">
+                Confidence
+              </th><th class="p-3">Source</th><th class="p-3">Latency</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800">
+            <tr
+              :for={decision <- @decisions}
+              id={"moderation-decision-#{decision.id}"}
+              class="bg-slate-950 text-slate-300"
+            >
+              <td class="p-3">{decision.inserted_at}</td>
+              <td class="p-3 font-semibold text-cyan-300">{decision.outcome}</td>
+              <td class="p-3">{decision.category}</td>
+              <td class="p-3">{decision.confidence}%</td>
+              <td class="p-3">{decision.source}</td>
+              <td class="p-3">{decision.latency_ms} ms</td>
+            </tr>
+            <tr :if={@decisions == []} class="bg-slate-950 text-slate-500">
+              <td colspan="6" class="p-6 text-center">No classifier decisions yet.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text-xs text-slate-500">
+        Submitted text, visitor identity, IP data, prompts, and model reasoning are never retained here.
+      </p>
+    </section>
+    """
+  end
 
   attr :media, :list, required: true
   attr :operations, :map, required: true

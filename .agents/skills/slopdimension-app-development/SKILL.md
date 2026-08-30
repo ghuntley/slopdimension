@@ -25,6 +25,7 @@ Use the `slopdimension-media-streaming` skill as well when work affects message-
 - Load at most the newest 100 visible messages and return them in deterministic chronological order.
 - Keep anonymous visitor identifiers in signed sessions. Treat them as continuity rather than authentication.
 - Persist first, then publish committed representations. Make mutations return explicit success or changeset/domain errors that LiveViews can render.
+- Route every new chat message through the moderated admission API required by ADR 0014. Do not expose or call an ungated message insert from LiveViews, workers, seeds, release tasks, or future interfaces.
 - For media reactions, keep one replaceable vote per anonymous visitor and media item. Put persistence and current-media validation in `SlopDimension.Media`; keep LiveViews responsible for accessible controls, ephemeral animation, and applying sanitized realtime state.
 - Render reactions on both viewing surfaces without remounting the stable HLS iframe. Fullscreen the enclosing video stage when overlays must remain interactive.
 

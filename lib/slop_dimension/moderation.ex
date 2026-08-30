@@ -4,13 +4,85 @@ defmodule SlopDimension.Moderation do
   alias Ecto.Multi
   alias SlopDimension.Accounts.Admin
   alias SlopDimension.Chat.{Channel, Message}
-  alias SlopDimension.Moderation.{AuditEvent, Ban, RateLimiter}
+  alias SlopDimension.Moderation.{AuditEvent, Ban, ClassifierStats, RateLimiter}
   alias SlopDimension.Repo
   alias SlopDimension.Media
   alias SlopDimension.Media.{EncodeWorker, MessageMedia}
+  alias SlopDimension.Moderation.{ContentModerationDecision, PendingSubmission}
 
   def allow_action(visitor_id, action), do: RateLimiter.allow?(visitor_id, action)
   def rate_limit_activity, do: RateLimiter.activity()
+
+  def classify_content(nickname, body, opts \\ []) do
+    classifier =
+      Application.get_env(
+        :slop_dimension,
+        :moderation_classifier,
+        SlopDimension.Moderation.JidoClassifier
+      )
+
+    started_at = System.monotonic_time(:millisecond)
+    result = classifier.classify(nickname, body, opts)
+    duration_ms = System.monotonic_time(:millisecond) - started_at
+    ClassifierStats.record(result, duration_ms)
+
+    {outcome, category} =
+      case result do
+        {:ok, decision} -> {decision.outcome, decision.category}
+        {:error, _reason} -> {:error, "unavailable"}
+      end
+
+    :telemetry.execute(
+      [:slop_dimension, :moderation, :classification],
+      %{count: 1, duration_ms: duration_ms},
+      %{outcome: outcome, category: category}
+    )
+
+    result
+  end
+
+  def moderation_operations do
+    pending_count = Repo.aggregate(PendingSubmission, :count)
+
+    oldest_pending_at =
+      PendingSubmission
+      |> select([p], min(p.inserted_at))
+      |> Repo.one()
+
+    decisions =
+      ContentModerationDecision
+      |> group_by([d], [d.outcome, d.category])
+      |> select([d], {{d.outcome, d.category}, count(d.id)})
+      |> Repo.all()
+      |> Map.new()
+
+    pool =
+      try do
+        Jido.Agent.WorkerPool.status(SlopDimension.Jido, :content_moderators)
+      catch
+        :exit, _reason -> %{state: :unavailable, available: 0, overflow: 0, checked_out: 0}
+      end
+
+    %{
+      pending_count: pending_count,
+      oldest_pending_at: oldest_pending_at,
+      oldest_pending_age_seconds:
+        if(oldest_pending_at,
+          do: max(DateTime.diff(DateTime.utc_now(:second), oldest_pending_at, :second), 0),
+          else: 0
+        ),
+      decisions: decisions,
+      pool: pool,
+      runtime: ClassifierStats.snapshot()
+    }
+  end
+
+  def recent_moderation_decisions(limit \\ 100) do
+    ContentModerationDecision
+    |> order_by([d], desc: d.inserted_at, desc: d.id)
+    |> limit(^limit)
+    |> Repo.all()
+  end
 
   def list_audit_events(limit \\ 100, filter \\ "") do
     query = AuditEvent
@@ -40,6 +112,10 @@ defmodule SlopDimension.Moderation do
   end
 
   def active_ban(visitor_id, ip_hash \\ nil, now \\ DateTime.utc_now(:second)) do
+    active_ban(Repo, visitor_id, ip_hash, now)
+  end
+
+  def active_ban(repo, visitor_id, ip_hash, now) do
     query =
       Ban
       |> where([b], is_nil(b.revoked_at))
@@ -55,7 +131,7 @@ defmodule SlopDimension.Moderation do
     query
     |> order_by([b], desc: b.inserted_at)
     |> first()
-    |> Repo.one()
+    |> repo.one()
   end
 
   def ban_visitor(%Admin{enabled: true} = admin, attrs) do

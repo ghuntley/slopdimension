@@ -46,6 +46,7 @@ defmodule SlopDimensionWeb.ChannelLive do
       |> assign(:now_playing, playback.now_playing)
       |> assign(:playback_kind, playback.playback_kind)
       |> assign(:queue_count, playback.queue_count)
+      |> assign(:pending_submission_count, 0)
       |> assign(:message_form, to_form(Chat.change_message()))
       |> assign(:media_enabled, Media.enabled?())
       |> assign(:rtsp_url, Media.public_rtsp_url(channel))
@@ -115,8 +116,7 @@ defmodule SlopDimensionWeb.ChannelLive do
 
     with nil <- socket.assigns.ban,
          nil <- socket.assigns.channel.archived_at,
-         :ok <- Moderation.allow_action(visitor.id, :message),
-         {:ok, message} <-
+         {:ok, message} when is_struct(message, SlopDimension.Chat.Message) <-
            Chat.create_message(
              socket.assigns.channel,
              visitor.id,
@@ -129,7 +129,7 @@ defmodule SlopDimensionWeb.ChannelLive do
       %SlopDimension.Moderation.Ban{} ->
         {:noreply, put_flash(socket, :error, "You are banned from posting.")}
 
-      archived when not is_nil(archived) ->
+      %DateTime{} ->
         {:noreply, put_flash(socket, :error, "This channel is archived.")}
 
       {:error, :rate_limited} ->
@@ -138,8 +138,36 @@ defmodule SlopDimensionWeb.ChannelLive do
       {:error, :archived} ->
         {:noreply, put_flash(socket, :error, "This channel is archived.")}
 
-      {:error, changeset} ->
+      {:error, :banned} ->
+        {:noreply, put_flash(socket, :error, "You are banned from posting.")}
+
+      {:ok, {:queued, _pending}} ->
+        {:noreply,
+         socket
+         |> update(:pending_submission_count, &(&1 + 1))
+         |> assign(:message_form, to_form(Chat.change_message()))
+         |> put_flash(
+           :info,
+           "Held privately for a safety check. It will publish only if approved."
+         )}
+
+      {:error, {:moderated, category}} ->
+        form =
+          Chat.change_message(%SlopDimension.Chat.Message{}, attrs)
+          |> Map.put(:action, :validate)
+          |> to_form()
+
+        {:noreply,
+         socket
+         |> assign(:message_form, form)
+         |> put_flash(:error, moderation_message(category))}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
         {:noreply, assign(socket, :message_form, to_form(changeset))}
+
+      {:error, _reason} ->
+        {:noreply,
+         put_flash(socket, :error, "Moderation is unavailable. Your message was not published.")}
     end
   end
 
@@ -166,6 +194,30 @@ defmodule SlopDimensionWeb.ChannelLive do
     do: {:noreply, assign(socket, :channel, channel)}
 
   def handle_info({:banned, ban}, socket), do: {:noreply, assign(socket, :ban, ban)}
+
+  def handle_info({:moderation_result, _pending_id, :published, _category}, socket) do
+    {:noreply,
+     socket
+     |> decrement_pending()
+     |> put_flash(:info, "Your held message passed the safety check and is now live.")}
+  end
+
+  def handle_info({:moderation_result, _pending_id, outcome, category}, socket)
+      when outcome in [:rejected, :expired, :ineligible] do
+    message =
+      case outcome do
+        :rejected ->
+          moderation_message(category)
+
+        :expired ->
+          "A held message expired without publishing."
+
+        :ineligible ->
+          "A held message could not be published because posting is no longer available."
+      end
+
+    {:noreply, socket |> decrement_pending() |> put_flash(:error, message)}
+  end
 
   def handle_info(
         {:media_reaction_delta, channel_id, media_id, delta, voter_id, reaction},
@@ -651,10 +703,17 @@ defmodule SlopDimensionWeb.ChannelLive do
             </div>
             <.button
               id="message-send"
-              phx-disable-with="Sending…"
+              phx-disable-with="Checking…"
               class="mb-0.5 rounded-xl border-2 border-black bg-[#c9f3d1] px-4 py-2.5 text-sm font-black text-black shadow-[2px_2px_0_#000] transition hover:-translate-y-0.5"
             >Send</.button>
           </.form>
+          <p
+            :if={@pending_submission_count > 0}
+            id="pending-moderation-status"
+            class="shrink-0 border-t-2 border-black bg-[#f6dfad] px-4 py-2 text-xs font-bold text-black"
+          >
+            {@pending_submission_count} private safety check pending · not visible or on air
+          </p>
         </aside>
       </div>
     </Layouts.app>
@@ -687,4 +746,24 @@ defmodule SlopDimensionWeb.ChannelLive do
   defp queue_status("encoding"), do: "Encoding"
   defp queue_status("ready"), do: "Ready"
   defp queue_status("fallback_ready"), do: "Fallback"
+
+  defp decrement_pending(socket),
+    do: update(socket, :pending_submission_count, &max(&1 - 1, 0))
+
+  defp moderation_message(category) do
+    label =
+      case category do
+        "hate_or_harassment" -> "harassment or hateful content"
+        "sexual_or_nudity" -> "sexual or nude content"
+        "violence_or_threat" -> "violence or threats"
+        "self_harm" -> "self-harm content"
+        "illegal_or_drugs" -> "illegal activity or drug content"
+        "personal_data" -> "personal information"
+        "profanity_or_mature" -> "profanity or mature content"
+        "spam_or_scam" -> "spam or scam content"
+        _ -> "content that could not be confirmed as family safe"
+      end
+
+    "Your message was not published because it contains #{label}."
+  end
 end

@@ -17,3 +17,4 @@ Architecture Decision Records (ADRs) capture durable technical decisions for Slo
 | [0011](0011-expose-durable-viewer-playback-state.md) | Accepted | Expose durable, sanitized playback state to channel viewers |
 | [0012](0012-use-url-addressable-home-television-tuning.md) | Accepted | Use URL-addressable home television tuning |
 | [0013](0013-separate-durable-media-votes-from-ephemeral-audience-reactions.md) | Accepted | Separate durable media votes from ephemeral audience reactions |
+| [0014](0014-gate-chat-admission-with-supervised-jido-classification.md) | Accepted | Gate chat admission with supervised Jido classification |

@@ -5,7 +5,7 @@ description: Implement or review SlopDimension admin authentication, authorizati
 
 # SlopDimension Moderation and Security
 
-Read [ADR 0003](../../../docs/adr/0003-separate-anonymous-visitors-from-admin-accounts.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), [ADR 0005](../../../docs/adr/0005-use-auditable-privacy-preserving-moderation.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing authentication or moderation. Read [ADR 0013](../../../docs/adr/0013-separate-durable-media-votes-from-ephemeral-audience-reactions.md) when anonymous viewers react to media.
+Read [ADR 0003](../../../docs/adr/0003-separate-anonymous-visitors-from-admin-accounts.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), [ADR 0005](../../../docs/adr/0005-use-auditable-privacy-preserving-moderation.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing authentication or moderation. Read [ADR 0013](../../../docs/adr/0013-separate-durable-media-votes-from-ephemeral-audience-reactions.md) when anonymous viewers react to media and [ADR 0014](../../../docs/adr/0014-gate-chat-admission-with-supervised-jido-classification.md) when automated classification or pending submissions are involved.
 
 ## Enforce authority in the domain
 
@@ -30,6 +30,14 @@ Read [ADR 0003](../../../docs/adr/0003-separate-anonymous-visitors-from-admin-ac
 - Keep message and channel-creation limits per anonymous session: six messages per ten seconds and three channel creations per hour. Keep counters and recent rejection activity supervised but restart-ephemeral.
 - Enforce reaction pulse limits by anonymous session without persisting individual pulses. Banned visitors cannot mutate votes or publish bursts.
 - A durable reaction may retain the anonymous visitor ID solely for its uniqueness constraint. Browser snapshots, aggregate events, animation events, logs, and audit metadata must not expose that ID or any IP-derived value.
+
+## Gate new content conservatively
+
+- Apply ADR 0014's family-safe policy to the normalized nickname and message body before they become ordinary persisted content. Only an explicit, confidently safe structured decision passes; ambiguity is a rejection and infrastructure failure never fails open.
+- Keep rejected evidence metadata-only. Stable categories, confidence, policy/model version, timing, and keyed fingerprints are allowed; submitted text, raw visitor identity, IP data, prompts, model reasoning, and provider responses are not.
+- Permit pre-classification persistence only in the encrypted pending queue: AES-256-GCM, random nonces, versioned envelopes, a dedicated production key, bounded retries, and a fifteen-minute maximum lifetime.
+- Recheck bans and channel eligibility before admitting a delayed approval. Delete ciphertext on approval, rejection, lost eligibility, or expiry, and never show pending content to other visitors or administrators.
+- Keep classifier and queue status under the existing authenticated admin routes. Operational views may expose aggregate health and sanitized decisions, but not rejected text or manual overrides unless a later ADR expands scope.
 
 ## Test security invariants
 

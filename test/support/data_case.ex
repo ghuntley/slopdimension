@@ -36,6 +36,7 @@ defmodule SlopDimension.DataCase do
   Sets up the sandbox based on the test tags.
   """
   def setup_sandbox(tags) do
+    :ok = SlopDimension.Moderation.RateLimiter.reset()
     pid = Ecto.Adapters.SQL.Sandbox.start_owner!(SlopDimension.Repo, shared: not tags[:async])
     on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
   end

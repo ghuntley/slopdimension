@@ -44,10 +44,16 @@ defmodule SlopDimension.ModerationPropertyTest do
       {:ok, channel} = Chat.create_channel(%{name: "IP #{System.unique_integer([:positive])}"})
 
       {:ok, raw_message} =
-        Chat.create_message(channel, "raw", raw, %{nickname: "Guest", body: "raw"})
+        Chat.create_message(channel, "raw-#{channel.id}", raw, %{
+          nickname: "Guest",
+          body: "raw"
+        })
 
       {:ok, hashed_message} =
-        Chat.create_message(channel, "hash", hash, %{nickname: "Guest", body: "hash"})
+        Chat.create_message(channel, "hash-#{channel.id}", hash, %{
+          nickname: "Guest",
+          body: "hash"
+        })
 
       assert is_nil(raw_message.ip_hash)
       assert hashed_message.ip_hash == hash

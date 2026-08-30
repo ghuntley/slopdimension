@@ -63,7 +63,7 @@ defmodule SlopDimension.ChatPropertyTest do
       messages =
         for number <- 1..total do
           {:ok, message} =
-            Chat.create_message(channel, "visitor", %{
+            Chat.create_message(channel, "visitor-#{channel.id}-#{number}", %{
               nickname: "Tester",
               body: "message #{number}"
             })

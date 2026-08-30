@@ -32,7 +32,14 @@ config :slop_dimension,
     "rtsp://encoder:development-only-change-me@127.0.0.1:8554/channels",
   media_rtsp_public_base_url: "rtsp://localhost:8554/channels",
   media_hls_base_path: "/media/hls/channels",
-  media_font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+  media_font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+  moderation_queue_key: :crypto.hash(:sha256, "development-moderation-queue-key")
+
+config :slop_dimension, SlopDimension.Jido,
+  agent_pools: [
+    {:content_moderators, SlopDimension.Moderation.ClassifierAgent,
+     size: 4, max_overflow: 4, strategy: :fifo, worker_opts: [debug: false]}
+  ]
 
 config :slop_dimension, Oban,
   repo: SlopDimension.Repo,

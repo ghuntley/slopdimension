@@ -3,6 +3,9 @@ defmodule SlopDimension.Chat do
 
   alias SlopDimension.Chat.{Channel, Message}
   alias SlopDimension.Media
+  alias SlopDimension.Moderation
+  alias SlopDimension.Moderation.{Classification, ContentModerationDecision}
+  alias SlopDimension.Moderation.{EncryptedSubmission, PendingSubmission, PendingSubmissionWorker}
   alias SlopDimension.Repo
 
   @history_limit 100
@@ -91,6 +94,18 @@ defmodule SlopDimension.Chat do
 
   def create_message(%Channel{archived_at: nil} = channel, visitor_id, ip_hash, attrs)
       when is_binary(visitor_id) do
+    with nil <- Moderation.active_ban(visitor_id, ip_hash),
+         :ok <- Moderation.allow_action(visitor_id, :message) do
+      admit_message(channel, visitor_id, ip_hash, attrs)
+    else
+      %SlopDimension.Moderation.Ban{} -> {:error, :banned}
+      {:error, :rate_limited} = error -> error
+    end
+  end
+
+  def create_message(%Channel{}, _visitor_id, _ip_hash, _attrs), do: {:error, :archived}
+
+  defp admit_message(channel, visitor_id, ip_hash, attrs) do
     changeset =
       %Message{
         channel_id: channel.id,
@@ -99,17 +114,34 @@ defmodule SlopDimension.Chat do
       }
       |> Message.changeset(attrs)
 
-    Ecto.Multi.new()
-    |> Ecto.Multi.insert(:message, changeset)
-    |> Media.enqueue_for_message(:message)
-    |> Repo.transaction()
-    |> case do
-      {:ok, %{message: message}} -> {:ok, message}
-      {:error, _step, reason, _changes} -> {:error, reason}
+    if changeset.valid? do
+      normalized = Ecto.Changeset.apply_changes(changeset)
+      fingerprint = EncryptedSubmission.fingerprint(normalized.nickname, normalized.body)
+
+      case Moderation.classify_content(normalized.nickname, normalized.body, timeout: 3_000) do
+        {:ok, %Classification{outcome: :allowed} = decision} ->
+          persist_approved(changeset, channel.id, fingerprint, decision, "synchronous")
+
+        {:ok, %Classification{outcome: :rejected} = decision} ->
+          with {:ok, _record} <-
+                 insert_decision(channel.id, nil, fingerprint, decision, "synchronous") do
+            {:error, {:moderated, decision.category}}
+          end
+
+        {:error, _reason} ->
+          queue_submission(channel, visitor_id, ip_hash, normalized, fingerprint)
+      end
+    else
+      {:error, changeset}
     end
   end
 
-  def create_message(%Channel{}, _visitor_id, _ip_hash, _attrs), do: {:error, :archived}
+  def resolve_pending_submission(id, now \\ DateTime.utc_now(:second)) do
+    case Repo.get(PendingSubmission, id) do
+      nil -> :ok
+      pending -> resolve_pending(pending, now)
+    end
+  end
 
   def room_topic(%Channel{id: id}), do: room_topic(id)
   def room_topic(id) when is_integer(id), do: "room:#{id}"
@@ -125,6 +157,268 @@ defmodule SlopDimension.Chat do
     Media.broadcast_playback_snapshot(message.channel_id)
 
     :ok
+  end
+
+  defp persist_approved(changeset, channel_id, fingerprint, decision, source) do
+    visitor_id = Ecto.Changeset.get_field(changeset, :visitor_id)
+    ip_hash = Ecto.Changeset.get_field(changeset, :ip_hash)
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:eligibility, fn repo, _changes ->
+      ensure_eligible(repo, channel_id, visitor_id, ip_hash)
+    end)
+    |> Ecto.Multi.insert(:message, changeset)
+    |> Media.enqueue_for_message(:message)
+    |> Ecto.Multi.insert(:moderation_decision, fn %{message: message} ->
+      decision_changeset(channel_id, message.id, fingerprint, decision, source)
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{message: message}} -> {:ok, message}
+      {:error, :eligibility, reason, _changes} -> {:error, reason}
+      {:error, _step, reason, _changes} -> {:error, reason}
+    end
+  end
+
+  defp queue_submission(channel, visitor_id, ip_hash, normalized, fingerprint) do
+    encrypted =
+      EncryptedSubmission.encrypt(%{
+        "visitor_id" => visitor_id,
+        "ip_hash" => ip_hash,
+        "nickname" => normalized.nickname,
+        "body" => normalized.body
+      })
+
+    attrs =
+      encrypted
+      |> Map.put(:channel_id, channel.id)
+      |> Map.put(:content_fingerprint, fingerprint)
+      |> Map.put(:expires_at, DateTime.add(DateTime.utc_now(:second), 15, :minute))
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.insert(:pending, PendingSubmission.changeset(%PendingSubmission{}, attrs))
+    |> Oban.insert(:moderation_job, fn %{pending: pending} ->
+      PendingSubmissionWorker.new(%{pending_submission_id: pending.id})
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{pending: pending}} -> {:ok, {:queued, pending}}
+      {:error, _step, reason, _changes} -> {:error, reason}
+    end
+  end
+
+  defp resolve_pending(pending, now) do
+    with {:ok, payload} <- EncryptedSubmission.decrypt(pending) do
+      cond do
+        DateTime.compare(pending.expires_at, now) != :gt ->
+          finish_pending(pending, payload, :expired, "uncertain", 0, "system", now)
+
+        channel = Repo.get(Channel, pending.channel_id) ->
+          resolve_pending_for_channel(pending, payload, channel, now)
+
+        true ->
+          finish_pending(pending, payload, :ineligible, "uncertain", 0, "system", now)
+      end
+    else
+      {:error, _reason} ->
+        finish_pending(pending, %{}, :ineligible, "uncertain", 0, "system", now)
+    end
+  end
+
+  defp resolve_pending_for_channel(pending, payload, channel, now) do
+    visitor_id = payload["visitor_id"]
+    ip_hash = payload["ip_hash"]
+
+    cond do
+      not is_nil(channel.archived_at) or
+          not is_nil(Moderation.active_ban(visitor_id, ip_hash, now)) ->
+        finish_pending(pending, payload, :ineligible, "uncertain", 0, "system", now)
+
+      true ->
+        case Moderation.classify_content(payload["nickname"], payload["body"], timeout: 10_000) do
+          {:ok, %Classification{outcome: :allowed} = decision} ->
+            publish_pending(pending, payload, channel, decision)
+
+          {:ok, %Classification{outcome: :rejected} = decision} ->
+            finish_pending(
+              pending,
+              payload,
+              :rejected,
+              decision.category,
+              decision.confidence,
+              decision.model,
+              now,
+              decision
+            )
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+    end
+  end
+
+  defp publish_pending(pending, payload, channel, decision) do
+    changeset =
+      %Message{
+        channel_id: channel.id,
+        visitor_id: payload["visitor_id"],
+        ip_hash: normalize_ip_hash(payload["ip_hash"])
+      }
+      |> Message.changeset(%{nickname: payload["nickname"], body: payload["body"]})
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:locked_pending, fn repo, _changes ->
+      query = from(p in PendingSubmission, where: p.id == ^pending.id, lock: "FOR UPDATE")
+
+      case repo.one(query) do
+        nil -> {:error, :already_resolved}
+        locked -> {:ok, locked}
+      end
+    end)
+    |> Ecto.Multi.run(:eligibility, fn repo, _changes ->
+      ensure_eligible(
+        repo,
+        channel.id,
+        payload["visitor_id"],
+        normalize_ip_hash(payload["ip_hash"])
+      )
+    end)
+    |> Ecto.Multi.insert(:message, changeset)
+    |> Media.enqueue_for_message(:message)
+    |> Ecto.Multi.insert(:moderation_decision, fn %{message: message} ->
+      decision_changeset(channel.id, message.id, pending.content_fingerprint, decision, "queued")
+    end)
+    |> Ecto.Multi.delete(:delete_pending, fn %{locked_pending: locked} -> locked end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{message: message}} ->
+        broadcast_message(message)
+        notify_moderation(payload, pending.id, :published, "safe")
+        :ok
+
+      {:error, :locked_pending, :already_resolved, _changes} ->
+        :ok
+
+      {:error, :eligibility, _reason, _changes} ->
+        finish_pending(
+          pending,
+          payload,
+          :ineligible,
+          "uncertain",
+          0,
+          "system",
+          DateTime.utc_now(:second)
+        )
+
+      {:error, _step, reason, _changes} ->
+        {:error, reason}
+    end
+  end
+
+  defp finish_pending(
+         pending,
+         payload,
+         outcome,
+         category,
+         confidence,
+         model,
+         _now,
+         decision \\ nil
+       ) do
+    decision =
+      decision ||
+        %Classification{
+          outcome: :rejected,
+          category: category,
+          flags: [],
+          confidence: confidence,
+          policy_version: Classification.policy_version(),
+          model: model,
+          latency_ms: 0
+        }
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:locked_pending, fn repo, _changes ->
+      query = from(p in PendingSubmission, where: p.id == ^pending.id, lock: "FOR UPDATE")
+
+      case repo.one(query) do
+        nil -> {:error, :already_resolved}
+        locked -> {:ok, locked}
+      end
+    end)
+    |> Ecto.Multi.insert(
+      :moderation_decision,
+      decision_changeset(
+        pending.channel_id,
+        nil,
+        pending.content_fingerprint,
+        decision,
+        "queued",
+        Atom.to_string(outcome)
+      )
+    )
+    |> Ecto.Multi.delete(:delete_pending, fn %{locked_pending: locked} -> locked end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, _changes} ->
+        notify_moderation(payload, pending.id, outcome, category)
+        :ok
+
+      {:error, :locked_pending, :already_resolved, _changes} ->
+        :ok
+
+      {:error, _step, reason, _changes} ->
+        {:error, reason}
+    end
+  end
+
+  defp insert_decision(channel_id, message_id, fingerprint, decision, source) do
+    channel_id
+    |> decision_changeset(message_id, fingerprint, decision, source)
+    |> Repo.insert()
+  end
+
+  defp decision_changeset(channel_id, message_id, fingerprint, decision, source, outcome \\ nil) do
+    ContentModerationDecision.changeset(%ContentModerationDecision{}, %{
+      outcome: outcome || Atom.to_string(decision.outcome),
+      category: decision.category,
+      flags: decision.flags,
+      confidence: decision.confidence,
+      policy_version: decision.policy_version,
+      model: decision.model,
+      latency_ms: decision.latency_ms,
+      source: source,
+      content_fingerprint: fingerprint,
+      channel_id: channel_id,
+      message_id: message_id
+    })
+  end
+
+  defp notify_moderation(%{"visitor_id" => visitor_id}, pending_id, outcome, category)
+       when is_binary(visitor_id) do
+    Phoenix.PubSub.broadcast(
+      SlopDimension.PubSub,
+      visitor_topic(visitor_id),
+      {:moderation_result, pending_id, outcome, category}
+    )
+  end
+
+  defp notify_moderation(_payload, _pending_id, _outcome, _category), do: :ok
+
+  defp ensure_eligible(repo, channel_id, visitor_id, ip_hash) do
+    channel =
+      repo.one(from(c in Channel, where: c.id == ^channel_id, lock: "FOR UPDATE"))
+
+    cond do
+      is_nil(channel) or not is_nil(channel.archived_at) ->
+        {:error, :archived}
+
+      Moderation.active_ban(repo, visitor_id, ip_hash, DateTime.utc_now(:second)) ->
+        {:error, :banned}
+
+      true ->
+        {:ok, channel}
+    end
   end
 
   defp normalize_ip_hash(value) when is_binary(value) do

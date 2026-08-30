@@ -5,11 +5,12 @@ description: Implement or review SlopDimension message-video encoding, channel a
 
 # SlopDimension Media Streaming
 
-Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 completely before changing media behavior. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access, deletion behavior, or anonymous reactions change.
+Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 completely before changing media behavior. Read ADR 0014 when work can create message media or encoding jobs. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access, deletion behavior, anonymous reactions, or classified content changes.
 
 ## Preserve durable ordering
 
 - Commit a message, pending media row, and unique Oban job in one transaction.
+- Create that transaction only after the moderated admission boundary returns a confidently safe decision. Rejected and encrypted pending submissions have no message-media row, encode job, playback notification, or place in a channel actor's durable queue.
 - Encode outside LiveView and never delay realtime chat on FFmpeg, MediaMTX, or filesystem availability.
 - Keep one registered actor per active channel. Query PostgreSQL after every wake-up; PubSub is only a hint.
 - Keep one long-lived RTSP muxer per active channel. Switch finite stream-copy feeders without closing the muxer or changing the browser HLS URL.

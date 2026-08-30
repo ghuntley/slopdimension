@@ -79,7 +79,13 @@ defmodule SlopDimensionWeb.Telemetry do
       summary("vm.memory.total", unit: {:byte, :kilobyte}),
       summary("vm.total_run_queue_lengths.total"),
       summary("vm.total_run_queue_lengths.cpu"),
-      summary("vm.total_run_queue_lengths.io")
+      summary("vm.total_run_queue_lengths.io"),
+      counter("slop_dimension.moderation.classification.count",
+        tags: [:outcome, :category]
+      ),
+      summary("slop_dimension.moderation.classification.duration_ms",
+        tags: [:outcome]
+      )
     ]
   end
 

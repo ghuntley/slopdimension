@@ -69,7 +69,7 @@ defmodule SlopDimension.MediaPropertyTest do
       |> Repo.update!()
 
       {:ok, undelivered_message} =
-        Chat.create_message(channel, "undelivered", %{
+        Chat.create_message(channel, "undelivered-#{channel.id}", %{
           nickname: "Guest",
           body: "not delivered"
         })
@@ -140,7 +140,11 @@ defmodule SlopDimension.MediaPropertyTest do
 
   defp ready_and_delivered(channel, body) do
     {:ok, message} =
-      Chat.create_message(channel, "property-visitor", %{nickname: "Guest", body: body})
+      Chat.create_message(
+        channel,
+        "property-visitor-#{System.unique_integer([:positive, :monotonic])}",
+        %{nickname: "Guest", body: body}
+      )
 
     media = ready_media(message, MessageMedia.random_replay_rank())
     assert {:ok, _stream} = Media.mark_delivered(channel.id, message.id)

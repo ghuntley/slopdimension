@@ -41,6 +41,9 @@ defmodule SlopDimension.MixProject do
   defp deps do
     [
       {:bcrypt_elixir, "~> 3.0"},
+      {:jido, "~> 2.2"},
+      {:jido_ai, "~> 2.1"},
+      {:req_llm, "~> 1.11"},
       {:oban, "~> 2.24"},
       {:stream_data, "~> 1.1", only: :test},
       {:phoenix, "~> 1.8.13"},

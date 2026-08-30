@@ -14,6 +14,8 @@ defmodule SlopDimension.Application do
       {Phoenix.PubSub, name: SlopDimension.PubSub},
       SlopDimensionWeb.Presence,
       SlopDimension.Moderation.RateLimiter,
+      SlopDimension.Moderation.ClassifierStats,
+      SlopDimension.Jido,
       SlopDimension.Media.StorageGuard,
       {Oban, Application.fetch_env!(:slop_dimension, Oban)},
       SlopDimension.Media.Supervisor,

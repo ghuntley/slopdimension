@@ -5,7 +5,7 @@ description: Implement or debug SlopDimension realtime rooms, Phoenix PubSub, Pr
 
 # SlopDimension Realtime Chat
 
-Read [ADR 0002](../../../docs/adr/0002-use-pubsub-and-presence-for-realtime-chat.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing room behavior. Read [ADR 0011](../../../docs/adr/0011-expose-durable-viewer-playback-state.md) when a room displays viewer playback state and [ADR 0013](../../../docs/adr/0013-separate-durable-media-votes-from-ephemeral-audience-reactions.md) when viewers react to current media.
+Read [ADR 0002](../../../docs/adr/0002-use-pubsub-and-presence-for-realtime-chat.md), [ADR 0004](../../../docs/adr/0004-use-postgresql-as-the-durable-system-of-record.md), and [ADR 0006](../../../docs/adr/0006-use-property-based-testing-for-domain-invariants.md) before changing room behavior. Read [ADR 0011](../../../docs/adr/0011-expose-durable-viewer-playback-state.md) when a room displays viewer playback state, [ADR 0013](../../../docs/adr/0013-separate-durable-media-votes-from-ephemeral-audience-reactions.md) when viewers react to current media, and [ADR 0014](../../../docs/adr/0014-gate-chat-admission-with-supervised-jido-classification.md) when work can create or admit chat content.
 
 Use the `slopdimension-media-streaming` skill when a committed room event also enters an RTSP/HLS feed.
 
@@ -14,6 +14,8 @@ Use the `slopdimension-media-streaming` skill when a committed room event also e
 - Key PubSub and Presence topics by stable channel ID through shared topic helpers. Never derive authorization from a client-supplied topic string.
 - Resolve and authorize the channel before subscribing. Subscribe only after the LiveView is connected.
 - Validate and commit each message through `SlopDimension.Chat` before broadcasting its persisted representation.
+- Admit every new message through the supervised classifier before ordinary message persistence. A rejected or privately queued submission must never enter message streams, room PubSub, recent history, playback snapshots, or Presence metadata.
+- Treat later approval of an encrypted pending submission as a normal committed message event. Broadcast it exactly once after its message/media transaction succeeds, and send queue or rejection status only on the originating visitor topic.
 - Use database message IDs as stream identities. Make hydration plus later broadcasts idempotent so reconnects cannot duplicate messages.
 - Query the newest 100 visible messages using a stable timestamp-and-ID order, then present them chronologically.
 - Treat Presence as ephemeral connection state, not durable membership. Expect brief join/leave churn during reconnects.

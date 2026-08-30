@@ -16,6 +16,67 @@ defmodule SlopDimensionWeb.ChatLiveTest do
     assert_redirect(view, ~p"/channels/elixir-garden")
   end
 
+  test "rejected chat remains in the composer and never enters the room", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Rejected Browser Chat"})
+    {:ok, view, _html} = live(conn, ~p"/channels/#{channel.slug}")
+
+    view
+    |> form("#message-form", message: %{body: "[reject] keep this draft"})
+    |> render_submit()
+
+    assert has_element?(view, "#message_body[value='[reject] keep this draft']")
+    refute has_element?(view, "#pending-moderation-status")
+    assert Chat.recent_messages(channel) == []
+  end
+
+  test "provider failure shows only the author a private pending status", %{conn: conn} do
+    {:ok, channel} = Chat.create_channel(%{name: "Queued Browser Chat"})
+    {:ok, author, _html} = live(conn, ~p"/channels/#{channel.slug}")
+    {:ok, reader, _html} = live(build_conn(), ~p"/channels/#{channel.slug}")
+
+    author
+    |> form("#message-form", message: %{body: "[classifier-error] held privately"})
+    |> render_submit()
+
+    assert has_element?(author, "#pending-moderation-status")
+    refute has_element?(reader, "#pending-moderation-status")
+    assert Chat.recent_messages(channel) == []
+  end
+
+  test "a later queued approval publishes once to every reader and clears author status", %{
+    conn: conn
+  } do
+    configured = Application.fetch_env!(:slop_dimension, :moderation_classifier)
+    on_exit(fn -> Application.put_env(:slop_dimension, :moderation_classifier, configured) end)
+
+    {:ok, channel} = Chat.create_channel(%{name: "Queued Approval Chat"})
+    {:ok, author, _html} = live(conn, ~p"/channels/#{channel.slug}")
+    {:ok, reader, _html} = live(build_conn(), ~p"/channels/#{channel.slug}")
+
+    author
+    |> form("#message-form", message: %{body: "[classifier-error] eventually safe"})
+    |> render_submit()
+
+    assert has_element?(author, "#pending-moderation-status")
+
+    pending =
+      SlopDimension.Repo.get_by!(SlopDimension.Moderation.PendingSubmission,
+        channel_id: channel.id
+      )
+
+    Application.put_env(
+      :slop_dimension,
+      :moderation_classifier,
+      SlopDimension.Moderation.JidoClassifier
+    )
+
+    assert :ok = Chat.resolve_pending_submission(pending.id)
+    assert has_element?(author, "#messages", "eventually safe")
+    assert has_element?(reader, "#messages", "eventually safe")
+    refute has_element?(author, "#pending-moderation-status")
+    assert length(Chat.recent_messages(channel)) == 1
+  end
+
   test "television remote wraps through public channels and transfers presence", %{conn: conn} do
     {:ok, alpha} = Chat.create_channel(%{name: "Alpha TV"})
     {:ok, _beta} = Chat.create_channel(%{name: "Beta TV"})
