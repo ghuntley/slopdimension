@@ -12,3 +12,4 @@ Architecture Decision Records (ADRs) capture durable technical decisions for Slo
 | [0006](0006-use-property-based-testing-for-domain-invariants.md) | Accepted | Use property-based testing for domain invariants |
 | [0007](0007-use-a-shared-rtsp-server-with-channel-actors.md) | Accepted | Use a shared RTSP server with per-channel actors |
 | [0008](0008-archive-message-video-on-a-shared-filesystem.md) | Accepted | Encode asynchronously and archive on a shared filesystem |
+| [0009](0009-use-persisted-random-historical-replay.md) | Accepted | Use persisted, channel-isolated random historical replay |

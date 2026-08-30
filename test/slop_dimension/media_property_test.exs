@@ -2,8 +2,8 @@ defmodule SlopDimension.MediaPropertyTest do
   use SlopDimension.DataCase, async: true
   use ExUnitProperties
 
-  alias SlopDimension.Media
-  alias SlopDimension.Media.Storage
+  alias SlopDimension.{Chat, Media, Repo}
+  alias SlopDimension.Media.{MessageMedia, Storage}
 
   property "card duration is deterministic and bounded" do
     check all(body <- string(:printable, max_length: 800)) do
@@ -26,14 +26,75 @@ defmodule SlopDimension.MediaPropertyTest do
     end
   end
 
-  property "replay boundary retains at most the newest one hundred messages" do
-    check all(ids <- list_of(integer(1..10_000), max_length: 250) |> map(&Enum.uniq/1)) do
-      descending = Enum.sort(ids, :desc)
-      boundary = Media.replay_boundary(descending)
-      replayed = if boundary, do: Enum.take_while(descending, &(&1 > boundary)), else: descending
+  property "completed replay entries cannot remain eligible in the active cycle" do
+    check all(
+            current_generation <- non_negative_integer(),
+            replay_cycle <- non_negative_integer()
+          ) do
+      advanced = Media.advance_replay_generation(current_generation, replay_cycle)
 
-      assert length(replayed) <= 100
-      assert replayed == Enum.take(descending, 100)
+      assert advanced > replay_cycle
+      assert advanced >= current_generation
+    end
+  end
+
+  property "a persisted shuffle covers the complete eligible channel catalog before repeating" do
+    check all(
+            ranks <-
+              uniq_list_of(integer(1..1_000_000), min_length: 2, max_length: 7),
+            max_runs: 25
+          ) do
+      suffix = System.unique_integer([:positive, :monotonic])
+      {:ok, channel} = Chat.create_channel(%{name: "Property replay #{suffix}"})
+      {:ok, other_channel} = Chat.create_channel(%{name: "Property other #{suffix}"})
+      Media.ensure_stream(channel.id)
+      Media.ensure_stream(other_channel.id)
+
+      eligible =
+        ranks
+        |> Enum.with_index(1)
+        |> Enum.map(fn {rank, number} ->
+          media = ready_and_delivered(channel, "eligible #{number}")
+
+          media
+          |> MessageMedia.changeset(%{replay_rank: rank})
+          |> Repo.update!()
+        end)
+
+      _other_media = ready_and_delivered(other_channel, "other channel")
+      hidden = ready_and_delivered(channel, "moderated")
+
+      hidden
+      |> MessageMedia.changeset(%{state: "hidden", hidden_at: DateTime.utc_now(:second)})
+      |> Repo.update!()
+
+      {:ok, undelivered_message} =
+        Chat.create_message(channel, "undelivered", %{
+          nickname: "Guest",
+          body: "not delivered"
+        })
+
+      _undelivered = ready_media(undelivered_message, 0)
+
+      played =
+        for _ <- eligible do
+          {candidate, cycle} = Media.next_for_replay(channel.id)
+          assert candidate.channel_id == channel.id
+          assert candidate.state == "ready"
+          assert candidate.id in Enum.map(eligible, & &1.id)
+          assert {:ok, _stream} = Media.mark_replayed(channel.id, candidate.id, cycle)
+          candidate
+        end
+
+      assert Enum.map(played, & &1.id) ==
+               eligible
+               |> Enum.sort_by(& &1.replay_rank)
+               |> Enum.map(& &1.id)
+
+      assert MapSet.size(MapSet.new(Enum.map(played, & &1.id))) == length(eligible)
+
+      {next_cycle, _cycle} = Media.next_for_replay(channel.id)
+      refute next_cycle.id == List.last(played).id
     end
   end
 
@@ -75,5 +136,25 @@ defmodule SlopDimension.MediaPropertyTest do
 
     assert {:error, :unsafe_path} =
              Storage.absolute_path("channels/#{unique}/1-deadbeef.mp4")
+  end
+
+  defp ready_and_delivered(channel, body) do
+    {:ok, message} =
+      Chat.create_message(channel, "property-visitor", %{nickname: "Guest", body: body})
+
+    media = ready_media(message, MessageMedia.random_replay_rank())
+    assert {:ok, _stream} = Media.mark_delivered(channel.id, message.id)
+    media
+  end
+
+  defp ready_media(message, replay_rank) do
+    message.id
+    |> Media.get_by_message()
+    |> MessageMedia.changeset(%{
+      state: "ready",
+      relative_path: "channels/#{message.channel_id}/#{message.id}-property.mp4",
+      replay_rank: replay_rank
+    })
+    |> Repo.update!()
   end
 end

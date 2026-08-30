@@ -14,6 +14,8 @@ Read ADR 0007 and ADR 0008 completely before changing media behavior. Also use t
 - Keep one registered actor per active channel. Query PostgreSQL after every wake-up; PubSub is only a hint.
 - Advance the durable cursor only after a clip exits successfully. Preserve stable message timestamp-and-ID ordering and channel isolation.
 - Expect at-least-once playback after crashes. Do not claim exact-once delivery.
+- Keep historical replay state separate from the live-delivery cursor. Drain live clips first, then select only ready, visible, already-delivered media from the same channel.
+- Persist full-catalog shuffle generations and random ranks. Do not repeat eligible history before a cycle completes, and put newly delivered live clips into the following replay cycle.
 
 ## Keep media safe and operable
 
@@ -26,4 +28,4 @@ Read ADR 0007 and ADR 0008 completely before changing media behavior. Also use t
 
 ## Verify deterministic boundaries
 
-Use StreamData for duration bounds, safe path construction, wrapping determinism, ordered cursor reduction, newest-100 seeding, and pure media state transitions. Use examples for Oban transactions, retries, filesystem publication, admin authorization, process recovery, RTSP publication, HLS playback, and moderation interruption. Tag tests that require FFmpeg or MediaMTX.
+Use StreamData for duration bounds, safe path construction, wrapping determinism, ordered cursor reduction, replay-generation invariants, and pure media state transitions. Use examples for Oban transactions, randomized full-cycle coverage, live-over-replay priority, filesystem publication, admin authorization, process recovery, RTSP publication, HLS playback, and moderation interruption. Tag tests that require FFmpeg or MediaMTX.

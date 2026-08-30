@@ -30,6 +30,9 @@ defmodule SlopDimension.Media do
   def advance_cursor(nil, candidate), do: candidate
   def advance_cursor(current, candidate), do: max(current, candidate)
 
+  def advance_replay_generation(current_generation, replay_cycle),
+    do: max(current_generation, replay_cycle + 1)
+
   def archive_state("hidden", _event), do: "hidden"
   def archive_state(_state, :encoded), do: "ready"
   def archive_state(_state, {:failed, true}), do: "failed"
@@ -162,23 +165,19 @@ defmodule SlopDimension.Media do
       %ChannelStream{}
       |> ChannelStream.changeset(%{
         channel_id: channel_id,
-        last_delivered_message_id: replay_boundary_for_channel(channel_id)
+        last_delivered_message_id: initial_delivery_cursor_for_channel(channel_id)
       })
       |> Repo.insert(on_conflict: :nothing, conflict_target: :channel_id)
     end
   end
 
-  def replay_boundary(descending_message_ids, limit \\ 100),
-    do: Enum.at(descending_message_ids, limit)
-
-  defp replay_boundary_for_channel(channel_id) do
+  defp initial_delivery_cursor_for_channel(channel_id) do
     Message
     |> where([m], m.channel_id == ^channel_id and is_nil(m.deleted_at))
     |> order_by([m], desc: m.inserted_at, desc: m.id)
-    |> limit(101)
     |> select([m], m.id)
-    |> Repo.all()
-    |> replay_boundary()
+    |> first()
+    |> Repo.one()
   end
 
   def retry_changeset(%MessageMedia{state: "failed"} = media),
@@ -463,32 +462,175 @@ defmodule SlopDimension.Media do
       %ChannelStream{}
       |> ChannelStream.changeset(%{
         channel_id: channel_id,
-        last_delivered_message_id: replay_boundary_for_channel(channel_id)
+        last_delivered_message_id: initial_delivery_cursor_for_channel(channel_id)
       })
       |> Repo.insert!(on_conflict: :nothing, conflict_target: :channel_id)
       |> then(fn _ -> Repo.get_by!(ChannelStream, channel_id: channel_id) end)
   end
 
   def mark_delivered(channel_id, message_id) do
-    stream = ensure_stream(channel_id)
-    candidate = Repo.get!(Message, message_id)
+    ensure_stream(channel_id)
 
-    current =
-      if stream.last_delivered_message_id do
-        message = Repo.get!(Message, stream.last_delivered_message_id)
-        {message.inserted_at, message.id}
+    Repo.transaction(fn ->
+      stream = lock_stream!(channel_id)
+      candidate = Repo.get!(Message, message_id)
+
+      current =
+        if stream.last_delivered_message_id do
+          message = Repo.get!(Message, stream.last_delivered_message_id)
+          {message.inserted_at, message.id}
+        end
+
+      {_timestamp, cursor_id} = advance_cursor(current, {candidate.inserted_at, candidate.id})
+
+      media = Repo.get_by!(MessageMedia, message_id: message_id)
+
+      media
+      |> MessageMedia.changeset(%{
+        replay_generation:
+          advance_replay_generation(media.replay_generation, stream.replay_cycle),
+        replay_rank: MessageMedia.random_replay_rank()
+      })
+      |> Repo.update!()
+
+      stream
+      |> ChannelStream.changeset(%{
+        last_delivered_message_id: cursor_id,
+        state: "idle",
+        last_error: nil,
+        last_heartbeat_at: DateTime.utc_now(:second)
+      })
+      |> Repo.update!()
+    end)
+  end
+
+  def next_for_replay(channel_id) do
+    ensure_stream(channel_id)
+
+    Repo.transaction(fn ->
+      stream = lock_stream!(channel_id)
+
+      case replay_candidate(stream) do
+        nil ->
+          if replay_catalog_exists?(stream) do
+            advanced =
+              stream
+              |> ChannelStream.changeset(%{replay_cycle: stream.replay_cycle + 1})
+              |> Repo.update!()
+
+            case replay_candidate(advanced) do
+              nil -> nil
+              media -> {media, advanced.replay_cycle}
+            end
+          end
+
+        media ->
+          {media, stream.replay_cycle}
+      end
+    end)
+    |> case do
+      {:ok, result} -> result
+      {:error, reason} -> raise "could not select replay media: #{inspect(reason)}"
+    end
+  end
+
+  def mark_replayed(channel_id, media_id, replay_cycle) do
+    ensure_stream(channel_id)
+
+    Repo.transaction(fn ->
+      stream = lock_stream!(channel_id)
+
+      media =
+        MessageMedia
+        |> where([mm], mm.id == ^media_id and mm.channel_id == ^channel_id)
+        |> lock("FOR UPDATE")
+        |> Repo.one!()
+
+      media
+      |> MessageMedia.changeset(%{
+        replay_generation: advance_replay_generation(media.replay_generation, replay_cycle),
+        replay_rank: MessageMedia.random_replay_rank(),
+        last_replayed_at: DateTime.utc_now(:second)
+      })
+      |> Repo.update!()
+
+      stream
+      |> ChannelStream.changeset(%{
+        last_replayed_message_id: media.message_id,
+        state: "idle",
+        last_error: nil,
+        last_heartbeat_at: DateTime.utc_now(:second)
+      })
+      |> Repo.update!()
+    end)
+  end
+
+  def defer_replay(channel_id, media_id, replay_cycle, error) do
+    result = mark_replayed(channel_id, media_id, replay_cycle)
+    mark_stream_error(channel_id, error)
+    result
+  end
+
+  defp replay_candidate(stream) do
+    query = eligible_replay_query(stream)
+
+    candidate =
+      if stream.last_replayed_message_id do
+        query
+        |> where([mm, _m], mm.message_id != ^stream.last_replayed_message_id)
+        |> limit(1)
+        |> Repo.one()
       end
 
-    {_timestamp, cursor_id} = advance_cursor(current, {candidate.inserted_at, candidate.id})
+    candidate ||
+      query
+      |> limit(1)
+      |> Repo.one()
+  end
 
+  defp replay_catalog_exists?(stream) do
     stream
-    |> ChannelStream.changeset(%{
-      last_delivered_message_id: cursor_id,
-      state: "idle",
-      last_error: nil,
-      last_heartbeat_at: DateTime.utc_now(:second)
-    })
-    |> Repo.update()
+    |> eligible_replay_query(false)
+    |> Repo.exists?()
+  end
+
+  defp eligible_replay_query(stream, current_cycle_only? \\ true) do
+    cursor =
+      if stream.last_delivered_message_id,
+        do: Repo.get(Message, stream.last_delivered_message_id),
+        else: nil
+
+    query =
+      MessageMedia
+      |> join(:inner, [mm], m in assoc(mm, :message))
+      |> where([mm, m], mm.channel_id == ^stream.channel_id)
+      |> where([mm, m], mm.state == "ready" and is_nil(m.deleted_at))
+
+    query =
+      if cursor do
+        where(
+          query,
+          [_mm, m],
+          m.inserted_at < ^cursor.inserted_at or
+            (m.inserted_at == ^cursor.inserted_at and m.id <= ^cursor.id)
+        )
+      else
+        where(query, false)
+      end
+
+    query =
+      if current_cycle_only?,
+        do: where(query, [mm, _m], mm.replay_generation <= ^stream.replay_cycle),
+        else: query
+
+    order_by(query, [mm, _m], asc: mm.replay_generation, asc: mm.replay_rank, asc: mm.id)
+  end
+
+  defp lock_stream!(channel_id) do
+    ChannelStream
+    |> where([stream], stream.channel_id == ^channel_id)
+    |> lock("FOR UPDATE")
+    |> Repo.one!()
   end
 
   def mark_publishing(channel_id), do: update_stream(channel_id, "publishing", nil)
@@ -515,7 +657,7 @@ defmodule SlopDimension.Media do
 
   def stop_channel(channel_id) do
     case Registry.lookup(SlopDimension.Media.Registry, channel_id) do
-      [{pid, _}] -> DynamicSupervisor.terminate_child(SlopDimension.Media.ChannelSupervisor, pid)
+      [{pid, _}] -> GenServer.stop(pid, :normal)
       [] -> :ok
     end
   end

@@ -8,8 +8,10 @@ defmodule SlopDimension.Media.ChannelStream do
     field :state, :string, default: "idle"
     field :last_error, :string
     field :last_heartbeat_at, :utc_datetime
+    field :replay_cycle, :integer, default: 0
     belongs_to :channel, Channel
     belongs_to :last_delivered_message, Message
+    belongs_to :last_replayed_message, Message
     timestamps(type: :utc_datetime)
   end
 
@@ -18,11 +20,14 @@ defmodule SlopDimension.Media.ChannelStream do
     |> cast(attrs, [
       :channel_id,
       :last_delivered_message_id,
+      :last_replayed_message_id,
       :state,
       :last_error,
-      :last_heartbeat_at
+      :last_heartbeat_at,
+      :replay_cycle
     ])
     |> validate_required([:channel_id, :state])
+    |> validate_number(:replay_cycle, greater_than_or_equal_to: 0)
     |> validate_inclusion(:state, ~w(idle publishing error stopped))
     |> unique_constraint(:channel_id)
   end
