@@ -5,7 +5,7 @@ description: Implement or review SlopDimension message-video encoding, channel a
 
 # SlopDimension Media Streaming
 
-Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 completely before changing media behavior. Read ADR 0014 when work can create message media or encoding jobs. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access, deletion behavior, anonymous reactions, or classified content changes.
+Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 completely before changing media behavior. Read ADR 0014 when work can create message media or encoding jobs and ADR 0015 when account login can merge reaction identities. Also use the realtime-chat skill when message publication or room events change, and the moderation-security skill when archive access, deletion behavior, anonymous reactions, or classified content changes.
 
 ## Preserve durable ordering
 
@@ -30,6 +30,7 @@ Read ADR 0007, ADR 0008, ADR 0009, ADR 0010, ADR 0011, ADR 0012, and ADR 0013 co
 - Distinguish clip transitions from home television tuning. A deliberate channel tune may hand one browser reader to another stable HLS URL, but it must not mutate either channel's actor, muxer, queue, or replay schedule. Include channel identity in metadata events so stale updates can be rejected after tuning.
 - Identify the current message-media item in sanitized viewer state and include its aggregate unique reaction totals. Resolve a viewer's own vote separately; never expose the anonymous visitor identifier used by the persistence constraint.
 - Keep reactions attached to media across live delivery and historical replay. Reaction mutations must validate the visible current media but must never influence actors, muxers, cursors, replay generations, or clip selection.
+- During an account identity merge, retain at most one durable reaction per canonical user and media item. The most recently updated source or canonical vote wins with a deterministic ID tie-breaker; publish corrected aggregate state for affected current media without remounting or reconnecting the stream.
 
 ## Keep media safe and operable
 
